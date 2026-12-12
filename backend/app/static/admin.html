@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BigFace 云端控制台</title>
+    <style>
+      :root {
+        --bg: #f6f7f5;
+        --card: #ffffff;
+        --text: #1f2937;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --brand: #58cc02;
+        --brand-dark: #46a302;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      .wrap {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 32px 20px 64px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 28px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 800;
+      }
+      .link-app {
+        color: var(--muted);
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 8px 14px;
+        background: var(--card);
+        border-radius: 999px;
+        border: 1px solid var(--line);
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 14px;
+        margin-bottom: 24px;
+      }
+      .metric {
+        background: var(--card);
+        border-radius: 18px;
+        padding: 18px;
+        border: 1px solid var(--line);
+      }
+      .metric-label {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .metric-value {
+        margin-top: 6px;
+        font-size: 24px;
+        font-weight: 800;
+      }
+      .metric-value.green { color: var(--brand); }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--card);
+        border-radius: 20px;
+        padding: 20px;
+        border: 1px solid var(--line);
+      }
+      .card h2 {
+        margin: 0 0 14px;
+        font-size: 15px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .field {
+        margin-bottom: 12px;
+      }
+      .field:last-child { margin-bottom: 0; }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        margin-bottom: 5px;
+      }
+      input, select {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        font-size: 14px;
+        color: var(--text);
+        outline: none;
+      }
+      input:focus, select:focus {
+        border-color: var(--brand);
+        background: #fff;
+      }
+      .actions {
+        margin-top: 24px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .btn {
+        border: none;
+        border-radius: 16px;
+        background: var(--brand);
+        color: #fff;
+        font-size: 15px;
+        font-weight: 700;
+        padding: 13px 28px;
+        cursor: pointer;
+        box-shadow: 0 4px 0 var(--brand-dark);
+      }
+      .btn:active {
+        transform: translateY(2px);
+        box-shadow: 0 2px 0 var(--brand-dark);
+      }
+      .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+      .status { font-size: 13px; font-weight: 600; }
+      .status.ok { color: var(--brand-dark); }
+      .status.err { color: #dc2626; }
+      .auth-box {
+        max-width: 360px;
+        margin: 120px auto;
+        background: var(--card);
+        border-radius: 24px;
+        padding: 28px;
+        border: 1px solid var(--line);
+        text-align: center;
+      }
+      .auth-box h1 { margin-bottom: 20px; }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="authView" class="auth-box hidden">
+      <h1>云端控制台</h1>
+      <div class="field">
+        <input id="adminPwd" type="password" placeholder="管理员口令" />
+      </div>
+      <div id="authErr" class="status err" style="margin: 10px 0;"></div>
+      <button id="loginBtn" class="btn" style="width: 100%;">进入</button>
+    </div>
+
+    <div id="mainView" class="wrap hidden">
+      <header>
+        <h1>BigFace 云端控制台</h1>
+        <a id="appLink" class="link-app" href="./">打开学习端</a>
+      </header>
+
+      <section class="metrics">
+        <div class="metric">
+          <div class="metric-label">累计 Token</div>
+          <div id="mTotal" class="metric-value">0</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">缓存命中率</div>
+          <div id="mHitRate" class="metric-value green">0%</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">缓存命中 Token</div>
+          <div id="mCached" class="metric-value">0</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">累计通话 / 开口句数</div>
+          <div id="mSessions" class="metric-value">0 / 0</div>
+        </div>
+      </section>
+
+      <section class="grid">
+        <div class="card">
+          <h2>对话引擎与 LLM</h2>
+          <div class="field">
+            <label>语音引擎</label>
+            <select id="engine_type">
+              <option value="cascaded">级联引擎 (ASR + LLM + TTS)</option>
+              <option value="realtime">端到端引擎 (预留)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Base URL</label>
+            <input id="llm_base_url" />
+          </div>
+          <div class="field">
+            <label>Model</label>
+            <input id="llm_model" />
+          </div>
+          <div class="field">
+            <label>API Key</label>
+            <input id="llm_api_key" type="password" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>复盘与考级模型（留空复用对话模型）</h2>
+          <div class="field">
+            <label>Base URL</label>
+            <input id="review_llm_base_url" />
+          </div>
+          <div class="field">
+            <label>Model</label>
+            <input id="review_llm_model" />
+          </div>
+          <div class="field">
+            <label>API Key</label>
+            <input id="review_llm_api_key" type="password" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>语音识别 (ASR)</h2>
+          <div class="field">
+            <label>Base URL</label>
+            <input id="asr_base_url" />
+          </div>
+          <div class="field">
+            <label>Model</label>
+            <input id="asr_model" />
+          </div>
+          <div class="field">
+            <label>API Key</label>
+            <input id="asr_api_key" type="password" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>语音合成 (TTS)</h2>
+          <div class="field">
+            <label>提供商</label>
+            <select id="tts_provider">
+              <option value="edge">Edge-TTS (免费免 Key)</option>
+              <option value="mimo">Chat Audio 协议 (MiMo-TTS 等)</option>
+              <option value="openai">OpenAI Speech 协议 (/audio/speech)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>默认音色（留空按语种自动匹配）</label>
+            <input id="tts_voice" />
+          </div>
+          <div id="openaiTtsFields">
+            <div class="field">
+              <label>Base URL</label>
+              <input id="tts_base_url" />
+            </div>
+            <div class="field">
+              <label>Model</label>
+              <input id="tts_model" />
+            </div>
+            <div class="field">
+              <label>API Key</label>
+              <input id="tts_api_key" type="password" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button id="saveBtn" class="btn">保存并热生效</button>
+        <span id="saveStatus" class="status"></span>
+      </div>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const BASE_PATH = window.location.pathname.replace(/\/admin\/?$/, "");
+      const apiUrl = (p) => `${BASE_PATH}${p}`;
+      $("appLink").href = `${BASE_PATH || ""}/`;
+      const fields = [
+        "engine_type", "llm_base_url", "llm_api_key", "llm_model",
+        "review_llm_base_url", "review_llm_api_key", "review_llm_model",
+        "asr_base_url", "asr_api_key", "asr_model",
+        "tts_provider", "tts_base_url", "tts_api_key", "tts_model", "tts_voice"
+      ];
+
+      function toggleTtsFields() {
+        $("openaiTtsFields").classList.toggle("hidden", $("tts_provider").value === "edge");
+      }
+
+      function renderData(data) {
+        const u = data.usage;
+        $("mTotal").textContent = (u.total_tokens || 0).toLocaleString();
+        $("mHitRate").textContent = `${u.cache_hit_rate || 0}%`;
+        $("mCached").textContent = (u.cached_tokens || 0).toLocaleString();
+        $("mSessions").textContent = `${u.sessions_count || 0} / ${u.user_turns_count || 0}`;
+
+        const c = data.config;
+        $("engine_type").value = c.engine_type || "cascaded";
+        $("llm_base_url").value = c.llm_base_url || "";
+        $("llm_model").value = c.llm_model || "";
+        $("llm_api_key").value = "";
+        $("llm_api_key").placeholder = c.llm_has_key ? `已配置 (${c.llm_api_key_masked})` : "未配置";
+
+        $("review_llm_base_url").value = c.review_llm_base_url || "";
+        $("review_llm_model").value = c.review_llm_model || "";
+        $("review_llm_api_key").value = "";
+        $("review_llm_api_key").placeholder = c.review_llm_has_key ? `已配置 (${c.review_llm_api_key_masked})` : "留空复用对话模型";
+
+        $("asr_base_url").value = c.asr_base_url || "";
+        $("asr_model").value = c.asr_model || "";
+        $("asr_api_key").value = "";
+        $("asr_api_key").placeholder = c.asr_has_key ? `已配置 (${c.asr_api_key_masked})` : "未配置";
+
+        $("tts_provider").value = c.tts_provider || "edge";
+        $("tts_voice").value = c.tts_voice || "";
+        $("tts_base_url").value = c.tts_base_url || "";
+        $("tts_model").value = c.tts_model || "";
+        $("tts_api_key").value = "";
+        $("tts_api_key").placeholder = c.tts_has_key ? `已配置 (${c.tts_api_key_masked})` : "未配置";
+
+        toggleTtsFields();
+      }
+
+      async function loadSettings() {
+        const res = await fetch(apiUrl("/api/admin/settings"), { credentials: "same-origin" });
+        if (!res.ok) throw new Error("加载配置失败");
+        renderData(await res.json());
+      }
+
+      async function boot() {
+        const res = await fetch(apiUrl("/api/admin/auth/status"), { credentials: "same-origin" });
+        const st = await res.json();
+        if (!st.authenticated) {
+          $("authView").classList.remove("hidden");
+        } else {
+          $("mainView").classList.remove("hidden");
+          await loadSettings();
+        }
+      }
+
+      $("tts_provider").addEventListener("change", toggleTtsFields);
+
+      $("loginBtn").addEventListener("click", async () => {
+        $("authErr").textContent = "";
+        const res = await fetch(apiUrl("/api/admin/auth/verify"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ password: $("adminPwd").value }),
+        });
+        if (!res.ok) {
+          $("authErr").textContent = "管理员口令不正确";
+          return;
+        }
+        $("authView").classList.add("hidden");
+        $("mainView").classList.remove("hidden");
+        await loadSettings();
+      });
+
+      $("saveBtn").addEventListener("click", async () => {
+        $("saveBtn").disabled = true;
+        $("saveStatus").textContent = "";
+        $("saveStatus").className = "status";
+        const payload = {};
+        for (const k of fields) payload[k] = $(k).value;
+        try {
+          const res = await fetch(apiUrl("/api/admin/settings"), {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(payload),
+          });
+          if (!res.ok) throw new Error("保存失败");
+          renderData(await res.json());
+          $("saveStatus").textContent = "已热生效";
+          $("saveStatus").className = "status ok";
+        } catch (err) {
+          $("saveStatus").textContent = err.message;
+          $("saveStatus").className = "status err";
+        } finally {
+          $("saveBtn").disabled = false;
+        }
+      });
+
+      boot();
+    </script>
+  </body>
+</html>

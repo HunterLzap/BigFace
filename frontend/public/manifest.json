@@ -1,0 +1,9 @@
+{
+  "name": "BigFace",
+  "short_name": "BigFace",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAFAF8",
+  "theme_color": "#FAFAF8",
+  "orientation": "portrait"
+}

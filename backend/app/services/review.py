@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ..db import get_db, load_runtime_config
+from ..levels import LANGUAGES, LEVELS, MIN_USER_TURNS_FOR_SLOT, SLOTS_PER_LEVEL
+from ..providers import build_review_llm_provider
+from ..providers.base import LLMProvider
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any]:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3:
+            text = "\n".join(lines[1:-1]).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        text = text[start : end + 1]
+    return json.loads(text)
+
+
+def _build_review_messages(
+    language: str,
+    level: int,
+    mode: str,
+    turns: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    lang = LANGUAGES.get(language, LANGUAGES["en"])
+    lvl = LEVELS.get(level, LEVELS[1])
+    next_lvl = LEVELS.get(min(level + 1, 6), lvl)
+
+    dialogue_lines = []
+    for t in turns:
+        speaker = "Learner" if t["role"] == "user" else "Partner"
+        dialogue_lines.append(f"[#{t['turn_index']}] {speaker}: {t['transcript']}")
+    transcript_block = "\n".join(dialogue_lines)
+
+    exam_block = ""
+    if mode == "exam":
+        exam_block = (
+            f"\nThis session is a Level L{lvl.level} ({lvl.cefr}) PROMOTION EXAM.\n"
+            f"Criteria: {lvl.exam_directive}\n"
+            "You MUST also include an 'exam' object in JSON:\n"
+            '  "exam": {\n'
+            '    "passed": true or false,\n'
+            '    "overall_score": 0-100,\n'
+            '    "dimensions": {"comprehension": 0-100, "fluency": 0-100, "accuracy": 0-100, "expression": 0-100},\n'
+            '    "verdict_zh": "一句简明中文评语"\n'
+            "  }\n"
+            "Pass threshold: overall_score >= 75 and at least 3 meaningful learner turns."
+        )
+
+    system = (
+        f"You are a concise {lang.native_name} speaking coach reviewing a learner's voice session.\n"
+        f"Current level: L{lvl.level} ({lvl.cefr}). Target upgrade phrasing: L{lvl.level}-{next_lvl.cefr} (only half a step up, natural and practical, never obscure).\n"
+        "Output ONLY valid JSON with this exact schema:\n"
+        "{\n"
+        '  "summary_zh": "一句话中文总评（肯定亮点 + 一个最核心的改进方向，不超过45字）",\n'
+        '  "highlights": [\n'
+        "    {\n"
+        '      "turn_index": 1,\n'
+        '      "original": "learner original sentence",\n'
+        '      "better": "more natural target-language phrasing",\n'
+        '      "reason_zh": "极简一句中文点拨（不超过22字）"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        "Rules:\n"
+        "- Pick ONLY the 3 to 5 highest-value learner turns to improve (if fewer turns exist, pick what is genuinely useful).\n"
+        "- If the learner mixed in Chinese when stuck, definitely include that turn with the natural target-language expression.\n"
+        "- Never invent turns that did not happen."
+        f"{exam_block}"
+    )
+
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"Conversation transcript:\n{transcript_block}"},
+    ]
+
+
+async def generate_or_get_review(
+    session_id: str,
+    db_path: str | None = None,
+    llm_override: LLMProvider | None = None,
+) -> dict[str, Any]:
+    """
+    Cache-first session review & exam evaluation.
+    Calls LLM at most ONCE per session; subsequent reads cost 0 tokens.
+    """
+    conn = await get_db(db_path)
+    try:
+        cur = await conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        session = await cur.fetchone()
+        if not session:
+            raise KeyError("会话不存在")
+
+        # 1. Cache hit -> 0 token cost
+        if session["review_json"]:
+            cached = json.loads(session["review_json"])
+            return cached
+
+        tcur = await conn.execute(
+            "SELECT * FROM turns WHERE session_id = ? ORDER BY turn_index ASC",
+            (session_id,),
+        )
+        turn_rows = [dict(r) for r in await tcur.fetchall()]
+        user_turns = [t for t in turn_rows if t["role"] == "user"]
+
+        # Edge case: user hung up before saying anything
+        if not user_turns:
+            empty_review: dict[str, Any] = {
+                "summary_zh": "本次尚未开口发言，准备好随时再来一轮。",
+                "highlights": [],
+            }
+            if session["mode"] == "exam":
+                empty_review["exam"] = {
+                    "passed": False,
+                    "overall_score": 0,
+                    "dimensions": {"comprehension": 0, "fluency": 0, "accuracy": 0, "expression": 0},
+                    "verdict_zh": "尚未完成考核对话。",
+                }
+            await conn.execute(
+                """
+                UPDATE sessions
+                SET status = 'completed',
+                    ended_at = COALESCE(ended_at, datetime('now')),
+                    review_json = ?,
+                    exam_passed = ?
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(empty_review, ensure_ascii=False),
+                    0 if session["mode"] == "exam" else None,
+                    session_id,
+                ),
+            )
+            await conn.commit()
+            return empty_review
+
+        # 2. Single LLM call for review / exam
+        if llm_override is not None:
+            llm = llm_override
+        else:
+            cfg = await load_runtime_config(db_path)
+            llm = build_review_llm_provider(cfg)
+
+        messages = _build_review_messages(
+            language=session["language"],
+            level=session["level"],
+            mode=session["mode"],
+            turns=turn_rows,
+        )
+        raw_content, usage = await llm.complete(messages, temperature=0.2, max_tokens=1200, json_mode=True)
+        try:
+            review_data = _extract_json_object(raw_content)
+        except Exception:
+            review_data = {
+                "summary_zh": "已完成本轮练习，继续保持开口节奏。",
+                "highlights": [],
+            }
+
+        highlights = (review_data.get("highlights") or [])[:5]
+        review_data["highlights"] = highlights
+
+        exam_passed: int | None = None
+        if session["mode"] == "exam":
+            exam_obj = review_data.get("exam") or {}
+            passed_bool = bool(exam_obj.get("passed")) and len(user_turns) >= 3
+            exam_obj["passed"] = passed_bool
+            review_data["exam"] = exam_obj
+            exam_passed = 1 if passed_bool else 0
+
+        # Persist review + per-turn correction + token usage
+        await conn.execute(
+            """
+            UPDATE sessions
+            SET status = 'completed',
+                ended_at = COALESCE(ended_at, datetime('now')),
+                review_json = ?,
+                exam_passed = ?,
+                prompt_tokens = prompt_tokens + ?,
+                cached_tokens = cached_tokens + ?,
+                completion_tokens = completion_tokens + ?
+            WHERE id = ?
+            """,
+            (
+                json.dumps(review_data, ensure_ascii=False),
+                exam_passed,
+                usage.prompt_tokens,
+                usage.cached_tokens,
+                usage.completion_tokens,
+                session_id,
+            ),
+        )
+
+        for item in highlights:
+            t_idx = item.get("turn_index")
+            if t_idx is not None:
+                await conn.execute(
+                    """
+                    UPDATE turns
+                    SET correction_json = ?
+                    WHERE session_id = ? AND turn_index = ? AND role = 'user'
+                    """,
+                    (json.dumps(item, ensure_ascii=False), session_id, int(t_idx)),
+                )
+
+        # Update L1-L6 progression
+        await _update_language_progress(
+            conn=conn,
+            language=session["language"],
+            session_level=session["level"],
+            mode=session["mode"],
+            user_turn_count=len(user_turns),
+            exam_passed=bool(exam_passed),
+        )
+
+        await conn.commit()
+        return review_data
+    finally:
+        await conn.close()
+
+
+async def _update_language_progress(
+    conn,
+    language: str,
+    session_level: int,
+    mode: str,
+    user_turn_count: int,
+    exam_passed: bool,
+) -> None:
+    cur = await conn.execute(
+        "SELECT current_level, completed_slots FROM language_progress WHERE language = ?",
+        (language,),
+    )
+    row = await cur.fetchone()
+    if not row:
+        current_level, completed_slots = 1, 0
+    else:
+        current_level, completed_slots = int(row["current_level"]), int(row["completed_slots"])
+
+    if mode == "exam" and exam_passed:
+        # Passing current level unlocks next level; passing a higher jump exam sets current_level to next level (capped at 6)
+        new_level = min(6, max(current_level, session_level + 1))
+        new_slots = 0 if new_level > current_level else completed_slots
+        await conn.execute(
+            """
+            UPDATE language_progress
+            SET current_level = ?, completed_slots = ?, updated_at = datetime('now')
+            WHERE language = ?
+            """,
+            (new_level, new_slots, language),
+        )
+    elif mode == "practice" and session_level == current_level and user_turn_count >= MIN_USER_TURNS_FOR_SLOT:
+        new_slots = min(SLOTS_PER_LEVEL, completed_slots + 1)
+        await conn.execute(
+            """
+            UPDATE language_progress
+            SET completed_slots = ?, updated_at = datetime('now')
+            WHERE language = ?
+            """,
+            (new_slots, language),
+        )

@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import json
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from ..auth import require_access
+from ..db import get_db, load_runtime_config
+from ..levels import LANGUAGES
+from ..services.review import generate_or_get_review
+from ..services.translate import translate_turn_cached
+
+router = APIRouter(prefix="/api", tags=["sessions"], dependencies=[Depends(require_access)])
+
+
+class CreateSessionPayload(BaseModel):
+    language: str = "en"
+    level: int = 1
+    scenario_id: str | None = None
+    custom_topic: str | None = None
+    mode: str = "practice"  # "practice" | "exam"
+
+
+@router.post("/sessions")
+async def create_session(payload: CreateSessionPayload) -> dict:
+    lang_code = payload.language if payload.language in LANGUAGES else "en"
+    level = max(1, min(6, payload.level))
+    mode = "exam" if payload.mode == "exam" else "practice"
+    cfg = await load_runtime_config()
+
+    conn = await get_db()
+    try:
+        scenario_id = payload.scenario_id
+        scenario_title = (payload.custom_topic or "").strip()
+
+        if mode == "exam":
+            scenario_title = f"L{level} 晋级考核"
+            scenario_id = None
+        elif scenario_id:
+            cur = await conn.execute("SELECT title FROM scenarios WHERE id = ?", (scenario_id,))
+            row = await cur.fetchone()
+            if row:
+                scenario_title = row["title"]
+        if not scenario_title:
+            scenario_title = "自由聊"
+
+        session_id = uuid.uuid4().hex[:16]
+        await conn.execute(
+            """
+            INSERT INTO sessions (id, scenario_id, scenario_title, language, level, mode, engine_type, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+            """,
+            (session_id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+    return {
+        "session_id": session_id,
+        "scenario_id": scenario_id,
+        "scenario_title": scenario_title,
+        "language": lang_code,
+        "level": level,
+        "mode": mode,
+    }
+
+
+@router.get("/sessions")
+async def list_sessions(limit: int = 40) -> dict:
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            """
+            SELECT
+                s.id, s.scenario_title, s.language, s.level, s.mode,
+                s.status, s.exam_passed, s.started_at, s.ended_at, s.review_json,
+                (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.role = 'user') AS user_turns
+            FROM sessions s
+            ORDER BY s.started_at DESC
+            LIMIT ?
+            """,
+            (min(limit, 100),),
+        )
+        rows = await cur.fetchall()
+    finally:
+        await conn.close()
+
+    items = []
+    for r in rows:
+        summary_zh = ""
+        if r["review_json"]:
+            try:
+                summary_zh = json.loads(r["review_json"]).get("summary_zh", "")
+            except Exception:
+                summary_zh = ""
+        items.append(
+            {
+                "id": r["id"],
+                "scenario_title": r["scenario_title"],
+                "language": r["language"],
+                "level": r["level"],
+                "mode": r["mode"],
+                "status": r["status"],
+                "exam_passed": None if r["exam_passed"] is None else bool(r["exam_passed"]),
+                "started_at": r["started_at"],
+                "ended_at": r["ended_at"],
+                "user_turns": int(r["user_turns"]),
+                "summary_zh": summary_zh,
+            }
+        )
+    return {"sessions": items}
+
+
+@router.get("/sessions/{session_id}")
+async def get_session_detail(session_id: str) -> dict:
+    conn = await get_db()
+    try:
+        cur = await conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        session = await cur.fetchone()
+        if not session:
+            raise HTTPException(status_code=404, detail="会话不存在")
+
+        tcur = await conn.execute(
+            """
+            SELECT turn_index, role, transcript, translation_zh, correction_json, created_at
+            FROM turns
+            WHERE session_id = ?
+            ORDER BY turn_index ASC
+            """,
+            (session_id,),
+        )
+        turns = []
+        for t in await tcur.fetchall():
+            turns.append(
+                {
+                    "turn_index": t["turn_index"],
+                    "role": t["role"],
+                    "transcript": t["transcript"],
+                    "translation_zh": t["translation_zh"],
+                    "correction": json.loads(t["correction_json"]) if t["correction_json"] else None,
+                    "created_at": t["created_at"],
+                }
+            )
+    finally:
+        await conn.close()
+
+    return {
+        "session": {
+            "id": session["id"],
+            "scenario_title": session["scenario_title"],
+            "language": session["language"],
+            "level": session["level"],
+            "mode": session["mode"],
+            "status": session["status"],
+            "exam_passed": None if session["exam_passed"] is None else bool(session["exam_passed"]),
+            "started_at": session["started_at"],
+            "ended_at": session["ended_at"],
+            "review": json.loads(session["review_json"]) if session["review_json"] else None,
+        },
+        "turns": turns,
+    }
+
+
+@router.post("/sessions/{session_id}/review")
+async def create_or_get_review(session_id: str) -> dict:
+    try:
+        review = await generate_or_get_review(session_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"review": review}
+
+
+@router.post("/sessions/{session_id}/turns/{turn_index}/translate")
+async def translate_turn(session_id: str, turn_index: int) -> dict:
+    try:
+        zh = await translate_turn_cached(session_id, turn_index)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="对话句子不存在")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"translation_zh": zh}
+
+
+@router.get("/expressions")
+async def list_learned_expressions(limit: int = 80) -> dict:
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            """
+            SELECT id, language, level, started_at, review_json
+            FROM sessions
+            WHERE review_json IS NOT NULL
+            ORDER BY started_at DESC
+            LIMIT 100
+            """
+        )
+        rows = await cur.fetchall()
+    finally:
+        await conn.close()
+
+    seen: set[str] = set()
+    items = []
+    for r in rows:
+        try:
+            data = json.loads(r["review_json"])
+        except Exception:
+            continue
+        for h in data.get("highlights") or []:
+            better = (h.get("better") or "").strip()
+            if not better or better.lower() in seen:
+                continue
+            seen.add(better.lower())
+            items.append(
+                {
+                    "session_id": r["id"],
+                    "language": r["language"],
+                    "level": r["level"],
+                    "original": h.get("original", ""),
+                    "better": better,
+                    "reason_zh": h.get("reason_zh", ""),
+                    "date": r["started_at"],
+                }
+            )
+            if len(items) >= limit:
+                break
+        if len(items) >= limit:
+            break
+    return {"expressions": items}
