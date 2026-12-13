@@ -39,7 +39,7 @@ class OpenAICompatibleLLM(LLMProvider):
         self,
         messages: list[dict[str, str]],
         temperature: float = 0.7,
-        max_tokens: int = 240,
+        max_tokens: int = 512,
     ) -> AsyncIterator[LLMChunk]:
         if not self.api_key:
             raise RuntimeError("请先在设置中填写对话模型（LLM）的 API Key")

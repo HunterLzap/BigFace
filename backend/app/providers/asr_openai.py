@@ -64,15 +64,30 @@ class OpenAICompatibleASR(ASRProvider):
             elif "ogg" in mime_type.lower():
                 ext = "ogg"
 
-        url = f"{self.base_url}/audio/transcriptions"
         headers = {"Authorization": f"Bearer {self.api_key}"}
         # Note: omit strict language param so multilingual / Chinese-English code-switching works seamlessly
         data = {"model": self.model}
-        files = {"file": (f"speech.{ext}", payload, mime_type or "audio/wav")}
+
+        if self.base_url.endswith(("/audio/transcriptions", "/tools/asr")):
+            candidate_urls = [self.base_url]
+        elif "deepseek-asr" in self.model.lower():
+            candidate_urls = [f"{self.base_url}/tools/asr", f"{self.base_url}/audio/transcriptions"]
+        else:
+            candidate_urls = [f"{self.base_url}/audio/transcriptions", f"{self.base_url}/tools/asr"]
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=headers, data=data, files=files)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"ASR 请求失败 ({resp.status_code}): {resp.text[:200]}")
-            body = resp.json()
-            return (body.get("text") or "").strip()
+            last_resp: httpx.Response | None = None
+            for url in candidate_urls:
+                files = {"file": (f"speech.{ext}", payload, mime_type or "audio/wav")}
+                resp = await client.post(url, headers=headers, data=data, files=files)
+                last_resp = resp
+                if resp.status_code == 404:
+                    continue
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"ASR 请求失败 ({resp.status_code}): {resp.text[:200]}")
+                body = resp.json()
+                return (body.get("text") or "").strip()
+
+            code = last_resp.status_code if last_resp is not None else 404
+            detail = last_resp.text[:200] if last_resp is not None else "Not Found"
+            raise RuntimeError(f"ASR 请求失败 ({code}): {detail}")

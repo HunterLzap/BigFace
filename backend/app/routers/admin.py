@@ -168,7 +168,7 @@ async def test_llm(payload: TestLLMPayload) -> dict:
         reply, _ = await llm.complete(
             messages=[{"role": "user", "content": "Reply with OK only."}],
             temperature=0.0,
-            max_tokens=16,
+            max_tokens=128,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
