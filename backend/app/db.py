@@ -109,6 +109,22 @@ CREATE TABLE IF NOT EXISTS drill_mistakes (
     reason_zh TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS api_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    finish_reason TEXT,
+    detail TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_logs_created ON api_logs(id DESC);
 """
 
 
@@ -192,6 +208,46 @@ async def init_db(db_path: str | None = None) -> None:
         await conn.commit()
     finally:
         await conn.close()
+
+
+async def record_api_log(
+    kind: str,
+    model: str,
+    status: str,
+    latency_ms: int = 0,
+    prompt_tokens: int = 0,
+    cached_tokens: int = 0,
+    completion_tokens: int = 0,
+    finish_reason: str = "",
+    detail: str = "",
+    db_path: str | None = None,
+) -> None:
+    try:
+        conn = await get_db(db_path)
+        try:
+            await conn.execute(
+                """
+                INSERT INTO api_logs
+                    (kind, model, status, latency_ms, prompt_tokens, cached_tokens, completion_tokens, finish_reason, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    kind,
+                    model,
+                    status,
+                    int(latency_ms),
+                    int(prompt_tokens),
+                    int(cached_tokens),
+                    int(completion_tokens),
+                    finish_reason[:40],
+                    detail[:200],
+                ),
+            )
+            await conn.commit()
+        finally:
+            await conn.close()
+    except Exception:
+        pass
 
 
 async def load_runtime_config(db_path: str | None = None) -> RuntimeConfig:

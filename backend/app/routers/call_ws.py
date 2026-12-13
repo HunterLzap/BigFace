@@ -223,15 +223,20 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     await websocket.send_bytes(ev.audio)
                 elif ev.kind == "turn_done":
                     final_text = ev.text or reply_acc.strip()
-                    if assistant_turn_index is not None and final_text:
-                        await _save_turn(session_id, assistant_turn_index, "assistant", final_text)
-                        history.append({"role": "assistant", "content": final_text})
                     await _add_session_usage(
                         session_id,
                         ev.usage.prompt_tokens,
                         ev.usage.cached_tokens,
                         ev.usage.completion_tokens,
                     )
+                    if not final_text:
+                        await websocket.send_json(
+                            {"type": "error", "message": "模型未返回回复内容，请在控制台检查模型设置"}
+                        )
+                        continue
+                    if assistant_turn_index is not None:
+                        await _save_turn(session_id, assistant_turn_index, "assistant", final_text)
+                        history.append({"role": "assistant", "content": final_text})
                     await websocket.send_json(
                         {"type": "turn_done", "turn_index": assistant_turn_index, "text": final_text}
                     )

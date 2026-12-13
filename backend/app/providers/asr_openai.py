@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import time
 
 import httpx
 
+from ..db import record_api_log
 from ..http_client import get_http_client
 from .base import ASRProvider
 
@@ -77,6 +79,7 @@ class OpenAICompatibleASR(ASRProvider):
             candidate_urls = [f"{self.base_url}/audio/transcriptions", f"{self.base_url}/tools/asr"]
 
         client = get_http_client()
+        t0 = time.perf_counter()
         last_resp: httpx.Response | None = None
         for url in candidate_urls:
             files = {"file": (f"speech.{ext}", payload, mime_type or "audio/wav")}
@@ -84,11 +87,16 @@ class OpenAICompatibleASR(ASRProvider):
             last_resp = resp
             if resp.status_code == 404:
                 continue
+            latency_ms = int((time.perf_counter() - t0) * 1000)
             if resp.status_code >= 400:
+                await record_api_log("asr", self.model, "error", latency_ms=latency_ms, detail=f"HTTP {resp.status_code}: {resp.text[:160]}")
                 raise RuntimeError(f"ASR 请求失败 ({resp.status_code}): {resp.text[:200]}")
             body = resp.json()
-            return (body.get("text") or "").strip()
+            text = (body.get("text") or "").strip()
+            await record_api_log("asr", self.model, "ok", latency_ms=latency_ms, detail=text[:80])
+            return text
 
         code = last_resp.status_code if last_resp is not None else 404
         detail = last_resp.text[:200] if last_resp is not None else "Not Found"
+        await record_api_log("asr", self.model, "error", latency_ms=int((time.perf_counter() - t0) * 1000), detail=f"HTTP {code}: {detail}")
         raise RuntimeError(f"ASR 请求失败 ({code}): {detail}")

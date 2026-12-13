@@ -141,6 +141,41 @@ async def get_admin_settings() -> dict:
     return await _get_admin_overview()
 
 
+@router.get("/api/admin/logs", dependencies=[Depends(require_admin)])
+async def get_admin_logs(kind: str = "", limit: int = 100) -> dict:
+    conn = await get_db()
+    try:
+        if kind in {"llm", "asr", "tts"}:
+            cur = await conn.execute(
+                """
+                SELECT id, kind, model, status, latency_ms, prompt_tokens, cached_tokens,
+                       completion_tokens, finish_reason, detail, created_at
+                FROM api_logs
+                WHERE kind = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (kind, min(limit, 200)),
+            )
+        else:
+            cur = await conn.execute(
+                """
+                SELECT id, kind, model, status, latency_ms, prompt_tokens, cached_tokens,
+                       completion_tokens, finish_reason, detail, created_at
+                FROM api_logs
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (min(limit, 200),),
+            )
+        rows = [dict(r) for r in await cur.fetchall()]
+        total_cur = await conn.execute("SELECT COUNT(*) AS cnt FROM api_logs")
+        total = int((await total_cur.fetchone())["cnt"])
+    finally:
+        await conn.close()
+    return {"total": total, "logs": rows}
+
+
 @router.put("/api/admin/settings", dependencies=[Depends(require_admin)])
 async def update_admin_settings(payload: UpdateAdminSettingsPayload) -> dict:
     updates = payload.model_dump(exclude_none=True)

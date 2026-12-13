@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  ListOrdered,
   Mic,
   Play,
   RefreshCw,
@@ -68,7 +69,21 @@ interface AdminData {
   users: AdminUser[]
 }
 
-type NavSection = 'overview' | 'llm' | 'asr' | 'tts' | 'voices' | 'users'
+interface ApiLogItem {
+  id: number
+  kind: string
+  model: string
+  status: string
+  latency_ms: number
+  prompt_tokens: number
+  cached_tokens: number
+  completion_tokens: number
+  finish_reason: string | null
+  detail: string | null
+  created_at: string
+}
+
+type NavSection = 'overview' | 'logs' | 'llm' | 'asr' | 'tts' | 'voices' | 'users'
 
 function adminApiUrl(path: string): string {
   const base = window.location.pathname.replace(/\/admin\/?$/, '')
@@ -111,6 +126,11 @@ export function AdminPage() {
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [creatingUser, setCreatingUser] = useState(false)
+  // API call logs
+  const [logs, setLogs] = useState<ApiLogItem[]>([])
+  const [logsTotal, setLogsTotal] = useState(0)
+  const [logKindFilter, setLogKindFilter] = useState('')
+  const [loadingLogs, setLoadingLogs] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null)
 
@@ -179,13 +199,31 @@ export function AdminPage() {
     }
   }
 
+  const loadLogs = async (kind = logKindFilter) => {
+    setLoadingLogs(true)
+    try {
+      const q = kind ? `?kind=${encodeURIComponent(kind)}` : ''
+      const res = await fetch(adminApiUrl(`/api/admin/logs${q}`), { credentials: 'same-origin' })
+      if (res.ok) {
+        const body = (await res.json()) as { total: number; logs: ApiLogItem[] }
+        setLogs(body.logs)
+        setLogsTotal(body.total)
+      }
+    } finally {
+      setLoadingLogs(false)
+    }
+  }
+
   // Auto-detect voices whenever entering TTS tab or switching TTS protocol
   useEffect(() => {
     if (authenticated && section === 'tts') {
       detectVoices(form.tts_provider || 'edge')
     }
+    if (authenticated && section === 'logs') {
+      loadLogs(logKindFilter)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticated, section, form.tts_provider])
+  }, [authenticated, section, form.tts_provider, logKindFilter])
 
   const handleLogin = async () => {
     setAuthError('')
@@ -448,6 +486,19 @@ export function AdminPage() {
             <span>概览</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => switchSection('logs')}
+            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+              section === 'logs'
+                ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+            }`}
+          >
+            <ListOrdered className="h-4 w-4" />
+            <span>调用记录</span>
+          </button>
+
           {/* Models Group with Submenu */}
           <div className="pt-2">
             <button
@@ -534,7 +585,114 @@ export function AdminPage() {
 
       {/* Main Content Workspace */}
       <main className="flex-1 overflow-y-auto px-10 py-9">
-        <div className="mx-auto max-w-2xl">
+        <div className={section === 'logs' ? 'mx-auto max-w-5xl' : 'mx-auto max-w-2xl'}>
+          {section === 'logs' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <h2 className="text-xl font-extrabold text-[#1F2937]">调用记录</h2>
+                  <span className="text-xs font-semibold text-[#9CA3AF]">共 {logsTotal} 条</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex rounded-full bg-[#ECEEE9] p-1">
+                    {[
+                      { value: '', label: '全部' },
+                      { value: 'llm', label: 'LLM' },
+                      { value: 'asr', label: 'ASR' },
+                      { value: 'tts', label: 'TTS' },
+                    ].map((t) => (
+                      <button
+                        key={t.value || 'all'}
+                        type="button"
+                        onClick={() => setLogKindFilter(t.value)}
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          logKindFilter === t.value
+                            ? 'bg-white text-[#1F2937] shadow-xs'
+                            : 'text-[#6B7280]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingLogs}
+                    onClick={() => loadLogs(logKindFilter)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#E5E7EB] px-3.5 py-1.5 text-xs font-bold text-[#4B5563] hover:bg-[#F3F4F6]"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingLogs ? 'animate-spin' : ''}`} />
+                    刷新
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-3xl bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#F3F4F6] text-[#9CA3AF]">
+                      <th className="px-4 py-3.5 font-semibold">时间</th>
+                      <th className="px-4 py-3.5 font-semibold">类型</th>
+                      <th className="px-4 py-3.5 font-semibold">模型</th>
+                      <th className="px-4 py-3.5 font-semibold">状态</th>
+                      <th className="px-4 py-3.5 font-semibold">耗时</th>
+                      <th className="px-4 py-3.5 font-semibold">输入 / 输出</th>
+                      <th className="px-4 py-3.5 font-semibold">缓存</th>
+                      <th className="px-4 py-3.5 font-semibold">结束 / 详情</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F3F4F6]">
+                    {logs.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-12 text-center text-[#9CA3AF]">
+                          暂无调用记录
+                        </td>
+                      </tr>
+                    ) : (
+                      logs.map((row) => (
+                        <tr key={row.id} className="hover:bg-[#FAFAF8]">
+                          <td className="whitespace-nowrap px-4 py-3 text-[#6B7280]">
+                            {row.created_at}
+                          </td>
+                          <td className="px-4 py-3 font-bold uppercase text-[#4B5563]">
+                            {row.kind}
+                          </td>
+                          <td className="px-4 py-3 font-bold text-[#1F2937]">{row.model}</td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-block rounded-full px-2.5 py-0.5 font-bold ${
+                                row.status === 'ok'
+                                  ? 'bg-[#58CC02]/15 text-[#3F9700]'
+                                  : 'bg-red-50 text-red-600'
+                              }`}
+                            >
+                              {row.status === 'ok' ? '成功' : '失败'}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-[#4B5563]">
+                            {row.latency_ms}ms
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-[#4B5563]">
+                            {row.kind === 'llm'
+                              ? `${row.prompt_tokens} / ${row.completion_tokens}`
+                              : '-'}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 tabular-nums text-[#58CC02] font-semibold">
+                            {row.kind === 'llm' ? row.cached_tokens : '-'}
+                          </td>
+                          <td className="max-w-xs truncate px-4 py-3 text-[#6B7280]">
+                            {row.finish_reason ? `[${row.finish_reason}] ` : ''}
+                            {row.detail || '-'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {section === 'overview' && data && (
             <div className="space-y-6">
               <h2 className="text-xl font-extrabold text-[#1F2937]">概览</h2>

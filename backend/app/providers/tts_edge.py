@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import time
+
 import edge_tts
 
+from ..db import record_api_log
 from ..levels import LANGUAGES, LEVELS
 from .base import TTSProvider
 
@@ -19,15 +22,23 @@ class EdgeTTSProvider(TTSProvider):
         lang = LANGUAGES.get(language, LANGUAGES["en"])
         lvl = LEVELS.get(level, LEVELS[1])
         override = (voice_override or "").strip()
-        # Only apply Edge voice override if it is Multilingual or matches the target language prefix
         if override and ("Multilingual" in override or override.lower().startswith(f"{lang.code}-")):
             voice = override
         else:
             voice = lang.default_edge_voice
 
+        t0 = time.perf_counter()
         communicate = edge_tts.Communicate(text=text, voice=voice, rate=lvl.tts_rate)
         chunks: list[bytes] = []
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 chunks.append(chunk["data"])
-        return b"".join(chunks)
+        audio = b"".join(chunks)
+        await record_api_log(
+            kind="tts",
+            model=f"edge/{voice}",
+            status="ok" if audio else "error",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            detail=text[:60],
+        )
+        return audio
