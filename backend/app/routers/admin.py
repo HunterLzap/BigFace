@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..auth import check_admin_secret, is_admin_auth_enabled, require_admin
 from ..db import get_db, load_runtime_config
 from ..services.stats import get_token_usage_stats
-
-ADMIN_HTML = Path(__file__).resolve().parent.parent / "static" / "admin.html"
 
 router = APIRouter(tags=["admin"])
 
@@ -36,11 +31,6 @@ class UpdateAdminSettingsPayload(BaseModel):
     tts_api_key: str | None = None
     tts_model: str | None = None
     tts_voice: str | None = None
-
-
-@router.get("/admin")
-async def serve_admin_page():
-    return FileResponse(str(ADMIN_HTML))
 
 
 @router.get("/api/admin/auth/status")

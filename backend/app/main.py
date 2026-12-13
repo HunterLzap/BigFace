@@ -54,4 +54,9 @@ if FRONTEND_DIST.exists():
         candidate = FRONTEND_DIST / full_path
         if full_path and candidate.is_file():
             return FileResponse(str(candidate))
+        # Handle relative asset/manifest requests when visiting /admin/ with trailing slash
+        if full_path.startswith("admin/"):
+            sub_candidate = FRONTEND_DIST / full_path.removeprefix("admin/")
+            if sub_candidate.is_file():
+                return FileResponse(str(sub_candidate))
         return FileResponse(str(FRONTEND_DIST / "index.html"))

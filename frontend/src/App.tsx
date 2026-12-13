@@ -10,6 +10,7 @@ import {
 } from './lib/api'
 import { SeamlessAudioPlayer } from './lib/audioPlayer'
 import { loadLearnerPrefs, saveLearnerPrefs, type LearnerPrefs } from './lib/prefs'
+import { AdminPage } from './pages/AdminPage'
 import { CallPage } from './pages/CallPage'
 import { DrillPage } from './pages/DrillPage'
 import { HistoryPage } from './pages/HistoryPage'
@@ -24,6 +25,18 @@ type Screen =
   | { name: 'history' }
 
 export function App() {
+  if (/\/admin\/?$/.test(window.location.pathname)) {
+    return (
+      <div className="h-full w-full bg-[#FAFAF8]">
+        <AdminPage />
+      </div>
+    )
+  }
+
+  return <LearnerApp />
+}
+
+function LearnerApp() {
   const [authChecked, setAuthChecked] = useState(false)
   const [authenticated, setAuthenticated] = useState(false)
   const [accessInput, setAccessInput] = useState('')
