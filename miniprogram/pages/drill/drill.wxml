@@ -5,13 +5,15 @@
   </view>
 
   <view class="orb-stage">
-    <view class="orb-halo orb-halo-{{phase}}"></view>
-    <view
-      class="orb orb-{{phase}}"
-      bindtap="onTapReplay"
-      bindlongpress="onSlowReplay"
-    >
-      <view class="orb-glow"></view>
+    <view class="orb-box">
+      <view class="orb-halo orb-halo-{{phase}}"></view>
+      <view
+        class="orb orb-{{phase}}"
+        bindtap="onTapReplay"
+        bindlongpress="onSlowReplay"
+      >
+        <view class="orb-glow"></view>
+      </view>
     </view>
 
     <view class="hint-line">

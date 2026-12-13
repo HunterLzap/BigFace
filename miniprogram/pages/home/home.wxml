@@ -1,27 +1,29 @@
 <view class="page-wrap">
-  <!-- Top Bar -->
-  <view class="top-bar">
-    <view class="lang-pill" bindtap="openLevelDrawer">
-      <text class="lang-name">{{currentLangName}}</text>
-      <text class="lang-lv">L{{selectedLevel}}</text>
-      <text class="caret">▾</text>
+  <!-- Top Section -->
+  <view class="top-section">
+    <view class="top-bar">
+      <view class="lang-pill" bindtap="openLevelDrawer">
+        <text class="lang-name">{{currentLangName}}</text>
+        <text class="lang-lv">L{{selectedLevel}}</text>
+        <text class="caret">▾</text>
+      </view>
+      <view class="top-actions">
+        <view class="icon-btn" bindtap="goHistory">记录</view>
+        <view class="icon-btn" bindtap="openSettings">设置</view>
+      </view>
     </view>
-    <view class="top-actions">
-      <view class="icon-btn" bindtap="goHistory">记录</view>
-      <view class="icon-btn" bindtap="openSettings">设置</view>
+
+    <!-- Single minimal stats line -->
+    <view class="stats-line" bindtap="goHistory">
+      <text>连续 {{stats.streak_days}} 天</text>
+      <text class="dot">·</text>
+      <text>今日 {{stats.today_sentences}} 句</text>
+      <text class="dot">·</text>
+      <text>新学 {{stats.learned_sentences}} 句</text>
     </view>
   </view>
 
-  <!-- Single minimal stats line -->
-  <view class="stats-line" bindtap="goHistory">
-    <text>连续 {{stats.streak_days}} 天</text>
-    <text class="dot">·</text>
-    <text>今日 {{stats.today_sentences}} 句</text>
-    <text class="dot">·</text>
-    <text>新学 {{stats.learned_sentences}} 句</text>
-  </view>
-
-  <!-- Main topic selection -->
+  <!-- Center Topic Selection -->
   <view class="main-area">
     <text class="title">聊点什么</text>
     <view class="pills-wrap">
@@ -47,25 +49,25 @@
       />
       <view class="custom-ok" bindtap="submitCustomTopic">确定</view>
     </view>
+  </view>
 
-    <!-- Mode Switch + Primary CTA -->
-    <view class="cta-block">
-      <view class="mode-switch">
-        <view
-          class="mode-item {{practiceMode === 'ai' ? 'mode-active' : ''}}"
-          data-mode="ai"
-          bindtap="setMode"
-        >AI 对话</view>
-        <view
-          class="mode-item {{practiceMode === 'drill' ? 'mode-active' : ''}}"
-          data-mode="drill"
-          bindtap="setMode"
-        >日常快练</view>
-      </view>
+  <!-- Bottom CTA Block -->
+  <view class="cta-block">
+    <view class="mode-switch">
+      <view
+        class="mode-item {{practiceMode === 'ai' ? 'mode-active' : ''}}"
+        data-mode="ai"
+        bindtap="setMode"
+      >AI 对话</view>
+      <view
+        class="mode-item {{practiceMode === 'drill' ? 'mode-active' : ''}}"
+        data-mode="drill"
+        bindtap="setMode"
+      >日常快练</view>
+    </view>
 
-      <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onStart">
-        {{starting ? '接通中...' : (practiceMode === 'drill' ? '开始快练' : '开始对话')}}
-      </view>
+    <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onStart">
+      {{starting ? '接通中...' : (practiceMode === 'drill' ? '开始快练' : '开始对话')}}
     </view>
   </view>
 

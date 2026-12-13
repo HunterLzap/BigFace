@@ -83,11 +83,15 @@ Page({
     this.closedManually = true
     if (this.timerId) clearInterval(this.timerId)
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
-    try { this.recorder.stop() } catch (e) {}
-    if (this.player) this.player.dispose()
-    if (this.socketTask) {
-      try { this.socketTask.close() } catch (e) {}
+    if (this.data.phase === 'recording') {
+      this.recordCancelled = true
+      try { this.recorder.stop() } catch (e) {}
     }
+    if (this.player) this.player.dispose()
+    if (this.socketTask && this.data.connected) {
+      this.socketTask.close({ fail() {} })
+    }
+    this.socketTask = null
   },
 
   _connectSocket() {
@@ -151,10 +155,14 @@ Page({
     })
 
     task.onClose(() => {
+      this.socketTask = null
       this.setData({ connected: false })
       if (!this.closedManually) {
         this.reconnectTimer = setTimeout(() => this._connectSocket(), 1500)
       }
+    })
+    task.onError(() => {
+      this.setData({ connected: false })
     })
   },
 
@@ -204,6 +212,18 @@ Page({
     }
   },
 
+  _startActualRecord() {
+    this.recordCancelled = false
+    this.setData({ phase: 'recording', errorMsg: '' })
+    this.recorder.start({
+      duration: 60000,
+      sampleRate: 16000,
+      numberOfChannels: 1,
+      encodeBitRate: 48000,
+      format: 'mp3',
+    })
+  },
+
   onPrimaryPress() {
     this.setData({ errorMsg: '' })
     if (this.data.phase === 'recording') {
@@ -221,22 +241,29 @@ Page({
     if (!this.prefs.autoSubtitle) patch.showSubtitle = false
     this.setData(patch)
 
-    wx.authorize({
-      scope: 'scope.record',
-      success: () => {
-        this.recordCancelled = false
-        this.setData({ phase: 'recording' })
-        this.recorder.start({
-          duration: 60000,
-          sampleRate: 16000,
-          numberOfChannels: 1,
-          encodeBitRate: 48000,
-          format: 'mp3',
-        })
+    wx.getSetting({
+      success: (res) => {
+        const perm = res.authSetting['scope.record']
+        if (perm === true) {
+          this._startActualRecord()
+        } else if (perm === false) {
+          wx.showModal({
+            title: '需要麦克风权限',
+            content: '请在设置中开启麦克风权限后继续对话',
+            confirmText: '去开启',
+            success: (m) => {
+              if (m.confirm) wx.openSetting({})
+            },
+          })
+        } else {
+          wx.authorize({
+            scope: 'scope.record',
+            success: () => this._startActualRecord(),
+            fail: () => this.setData({ errorMsg: '请允许麦克风权限' }),
+          })
+        }
       },
-      fail: () => {
-        this.setData({ errorMsg: '请允许麦克风权限' })
-      },
+      fail: () => this._startActualRecord(),
     })
   },
 

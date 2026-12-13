@@ -52,36 +52,52 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+}
+.orb-box {
   position: relative;
+  width: 360rpx;
+  height: 360rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+@keyframes mini-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
 }
 .orb-halo {
   position: absolute;
+  left: 0;
+  top: 0;
   width: 360rpx;
   height: 360rpx;
   border-radius: 999rpx;
-  background: rgba(88, 204, 2, 0.1);
-  transition: transform 0.25s ease;
+  background: rgba(88, 204, 2, 0.12);
+  transition: transform 0.25s ease, background-color 0.25s ease;
 }
 .orb-halo-recording {
-  background: rgba(88, 204, 2, 0.18);
-  transform: scale(1.16);
+  background: rgba(88, 204, 2, 0.22);
+  transform: scale(1.14);
 }
 .orb-halo-speaking {
-  background: rgba(56, 189, 248, 0.18);
-  transform: scale(1.14);
+  background: rgba(56, 189, 248, 0.2);
+  transform: scale(1.12);
 }
 .orb {
   position: relative;
-  width: 280rpx;
-  height: 280rpx;
+  width: 272rpx;
+  height: 272rpx;
   border-radius: 999rpx;
   background: linear-gradient(135deg, #86EFAC, #6EE7B7, #7DD3FC);
-  box-shadow: 0 24rpx 60rpx rgba(110, 231, 183, 0.3);
+  box-shadow: 0 24rpx 60rpx rgba(110, 231, 183, 0.32);
   transition: all 0.2s ease;
+  overflow: hidden;
+  animation: mini-breathe 3.6s ease-in-out infinite;
 }
 .orb-recording {
   background: linear-gradient(135deg, #58CC02, #7AE02B, #3FB300);
   transform: scale(1.08);
+  animation: none;
 }
 .orb-speaking {
   background: linear-gradient(135deg, #38BDF8, #60A5FA, #22C55E);
@@ -89,13 +105,13 @@
 }
 .orb-thinking {
   opacity: 0.85;
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 .orb-glow {
   position: absolute;
-  inset: 28rpx;
+  inset: 0;
   border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.26);
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 68%);
 }
 .hint-line {
   margin-top: 36rpx;

@@ -1,6 +1,12 @@
 .page-wrap {
   min-height: 100vh;
-  padding: 24rpx 40rpx 64rpx;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 28rpx 44rpx calc(64rpx + env(safe-area-inset-bottom));
+}
+.top-section {
+  padding-top: 8rpx;
 }
 .top-bar {
   display: flex;
@@ -53,26 +59,27 @@
 }
 .dot { color: #D1D5DB; }
 .main-area {
-  margin-top: 76rpx;
+  margin: auto 0;
+  padding: 40rpx 0;
 }
 .title {
   display: block;
   text-align: center;
-  font-size: 48rpx;
+  font-size: 52rpx;
   font-weight: 800;
   color: #1F2937;
 }
 .pills-wrap {
-  margin-top: 44rpx;
+  margin-top: 52rpx;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 20rpx;
+  gap: 24rpx 20rpx;
 }
 .topic-pill {
   background: #FFFFFF;
   color: #4B5563;
-  padding: 18rpx 34rpx;
+  padding: 20rpx 38rpx;
   border-radius: 999rpx;
   font-size: 28rpx;
   font-weight: 600;
@@ -87,15 +94,17 @@
   color: #4B5563;
 }
 .custom-row {
-  margin-top: 28rpx;
+  margin-top: 32rpx;
   display: flex;
   gap: 16rpx;
 }
 .custom-input {
   flex: 1;
+  height: 84rpx;
+  line-height: 84rpx;
   background: #FFFFFF;
   border-radius: 28rpx;
-  padding: 20rpx 28rpx;
+  padding: 0 28rpx;
   font-size: 28rpx;
 }
 .custom-ok {
@@ -109,7 +118,7 @@
   font-weight: 700;
 }
 .cta-block {
-  margin-top: 84rpx;
+  padding-bottom: 16rpx;
 }
 .mode-switch {
   display: flex;

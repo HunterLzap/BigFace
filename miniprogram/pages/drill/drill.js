@@ -120,6 +120,18 @@ Page({
     this.setData({ showZh: !this.data.showZh })
   },
 
+  _startActualRecord() {
+    this.recordCancelled = false
+    this.setData({ phase: 'recording', errorMsg: '' })
+    this.recorder.start({
+      duration: 30000,
+      sampleRate: 16000,
+      numberOfChannels: 1,
+      encodeBitRate: 48000,
+      format: 'mp3',
+    })
+  },
+
   onPrimaryPress() {
     if (!this.data.current) return
     this.setData({ errorMsg: '' })
@@ -130,22 +142,29 @@ Page({
     }
     this.player.stop()
     this.setData({ result: null, showZh: false })
-    wx.authorize({
-      scope: 'scope.record',
-      success: () => {
-        this.recordCancelled = false
-        this.setData({ phase: 'recording' })
-        this.recorder.start({
-          duration: 30000,
-          sampleRate: 16000,
-          numberOfChannels: 1,
-          encodeBitRate: 48000,
-          format: 'mp3',
-        })
+    wx.getSetting({
+      success: (res) => {
+        const perm = res.authSetting['scope.record']
+        if (perm === true) {
+          this._startActualRecord()
+        } else if (perm === false) {
+          wx.showModal({
+            title: '需要麦克风权限',
+            content: '请在设置中开启麦克风权限后继续快练',
+            confirmText: '去开启',
+            success: (m) => {
+              if (m.confirm) wx.openSetting({})
+            },
+          })
+        } else {
+          wx.authorize({
+            scope: 'scope.record',
+            success: () => this._startActualRecord(),
+            fail: () => this.setData({ errorMsg: '请允许麦克风权限' }),
+          })
+        }
       },
-      fail: () => {
-        this.setData({ errorMsg: '请允许麦克风权限' })
-      },
+      fail: () => this._startActualRecord(),
     })
   },
 
