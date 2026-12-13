@@ -169,7 +169,7 @@ export function DrillPage({
   }
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-md flex-col justify-between px-6 safe-top safe-bottom">
+    <div className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col justify-between px-5 pt-4 pb-6 safe-top safe-bottom">
       <header className="flex items-center justify-between pt-2">
         <button
           type="button"

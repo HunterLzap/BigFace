@@ -192,7 +192,7 @@ function LearnerApp() {
   if (!authenticated) {
     if (authMode === 'user') {
       return (
-        <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-8">
+        <div className="mx-auto flex min-h-[100dvh] w-full max-w-sm flex-col items-center justify-center px-8">
           <h1 className="text-2xl font-extrabold text-[#1F2937]">BigFace</h1>
           <input
             value={loginUsername}
@@ -248,7 +248,7 @@ function LearnerApp() {
   }
 
   return (
-    <div className="h-full w-full bg-[#FAFAF8]">
+    <div className="min-h-[100dvh] w-full bg-[#FAFAF8]">
       {screen.name === 'home' && homeData && (
         <HomePage
           data={homeData}
