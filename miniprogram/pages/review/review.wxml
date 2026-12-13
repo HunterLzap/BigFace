@@ -1,0 +1,48 @@
+<view class="wrap">
+  <view wx:if="{{loading}}" class="center-box">
+    <view class="pulse-dot"></view>
+    <text class="muted">整理复盘中...</text>
+  </view>
+
+  <view wx:elif="{{error}}" class="card err-box">
+    <text class="err-text">{{error}}</text>
+    <view class="btn-dark" bindtap="goHome">返回首页</view>
+  </view>
+
+  <view wx:else class="content">
+    <view wx:if="{{review.exam}}" class="exam-card {{review.exam.passed ? 'exam-pass' : 'exam-fail'}}">
+      <view class="exam-top">
+        <text class="exam-title">{{review.exam.passed ? '考核通过' : '差一点'}}</text>
+        <text class="exam-score">{{review.exam.overall_score}}</text>
+      </view>
+      <text wx:if="{{review.exam.verdict_zh}}" class="exam-verdict">{{review.exam.verdict_zh}}</text>
+    </view>
+
+    <text wx:if="{{review.summary_zh}}" class="summary">{{review.summary_zh}}</text>
+
+    <view wx:for="{{review.highlights}}" wx:key="index" class="card hl-card">
+      <text class="orig">{{item.original}}</text>
+      <text class="better">{{item.better}}</text>
+      <text wx:if="{{item.reason_zh}}" class="reason">{{item.reason_zh}}</text>
+    </view>
+
+    <view wx:if="{{turns.length}}" class="transcript-box">
+      <view class="card toggle-row" bindtap="toggleTranscript">
+        <text class="toggle-title">完整对话 ({{turns.length}})</text>
+        <text class="muted">{{showTranscript ? '收起' : '展开'}}</text>
+      </view>
+      <view wx:if="{{showTranscript}}" class="turns-list">
+        <view
+          wx:for="{{turns}}"
+          wx:key="turn_index"
+          class="turn-bubble {{item.role === 'user' ? 'turn-user' : 'turn-ai'}}"
+        >
+          <text class="turn-txt">{{item.transcript}}</text>
+          <text wx:if="{{item.translation_zh}}" class="turn-zh">{{item.translation_zh}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="btn-primary again-btn" hover-class="btn-primary-hover" bindtap="goHome">返回首页</view>
+  </view>
+</view>

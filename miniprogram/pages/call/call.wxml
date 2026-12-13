@@ -1,0 +1,71 @@
+<view class="call-wrap">
+  <!-- Minimal header -->
+  <view class="call-head">
+    <view class="head-left">
+      <text class="topic-name">{{title}}</text>
+      <text class="lv-pill">L{{level}}</text>
+    </view>
+    <view class="head-right">
+      <view wx:if="{{!isExam}}" class="mini-btn" bindtap="onSwitchTopic">换话题</view>
+      <text class="timer">{{connected ? durationText : '重连中'}}</text>
+    </view>
+  </view>
+
+  <!-- Center Breathing Orb + optional caption / hints -->
+  <view class="orb-stage">
+    <view class="orb-halo orb-halo-{{phase}}"></view>
+    <view
+      class="orb orb-{{phase}}"
+      bindtap="onTapReplay"
+      bindlongpress="onSlowReplay"
+    >
+      <view class="orb-glow"></view>
+    </view>
+
+    <view class="hint-line">
+      <text wx:if="{{replayHint}}" class="hint-muted">{{replayHint}}</text>
+      <text wx:elif="{{errorMsg}}" class="hint-err">{{errorMsg}}</text>
+    </view>
+
+    <!-- Single-sentence caption (tap for Chinese translation) -->
+    <view wx:if="{{!isExam && showSubtitle && lastSentence}}" class="card sub-card" bindtap="onTranslate">
+      <text class="sub-text">{{lastSentence}}</text>
+      <text wx:if="{{translating}}" class="sub-loading">...</text>
+      <text wx:if="{{translationZh}}" class="sub-zh">{{translationZh}}</text>
+    </view>
+
+    <!-- Reply hints -->
+    <view wx:if="{{!isExam && showHints}}" class="hints-wrap">
+      <view wx:if="{{loadingHints}}" class="card hint-card"><text class="hint-muted">...</text></view>
+      <view wx:for="{{hints}}" wx:key="index" class="card hint-card">
+        <text class="hint-en">{{item.text}}</text>
+        <text wx:if="{{item.zh}}" class="hint-zh">{{item.zh}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- Bottom controls -->
+  <view class="controls">
+    <view wx:if="{{phase === 'recording'}}" class="side-btn side-cancel" bindtap="onCancelRecord">取消</view>
+    <view wx:else class="left-group">
+      <view
+        class="side-btn {{showSubtitle ? 'side-active-dark' : ''}} {{isExam || !lastSentence ? 'side-disabled' : ''}}"
+        bindtap="toggleSubtitle"
+      >原句</view>
+      <view
+        wx:if="{{!isExam}}"
+        class="side-btn {{showHints ? 'side-active-green' : ''}} {{lastTurnIndex === null ? 'side-disabled' : ''}}"
+        bindtap="toggleHints"
+      >提示</view>
+    </view>
+
+    <view
+      class="mic-btn {{phase === 'recording' ? 'mic-recording' : ''}}"
+      bindtap="onPrimaryPress"
+    >
+      {{phase === 'recording' ? '发送' : '说话'}}
+    </view>
+
+    <view class="side-btn hangup-btn" bindtap="onHangUp">挂断</view>
+  </view>
+</view>

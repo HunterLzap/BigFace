@@ -1,0 +1,51 @@
+<view class="call-wrap">
+  <view class="call-head">
+    <text class="topic-name">日常快练</text>
+    <text class="lv-pill">{{questions.length ? (index + 1) + ' / ' + questions.length : ''}}</text>
+  </view>
+
+  <view class="orb-stage">
+    <view class="orb-halo orb-halo-{{phase}}"></view>
+    <view
+      class="orb orb-{{phase}}"
+      bindtap="onTapReplay"
+      bindlongpress="onSlowReplay"
+    >
+      <view class="orb-glow"></view>
+    </view>
+
+    <view class="hint-line">
+      <text wx:if="{{replayHint}}" class="hint-muted">{{replayHint}}</text>
+      <text wx:elif="{{errorMsg}}" class="hint-err">{{errorMsg}}</text>
+    </view>
+
+    <view wx:if="{{showSubtitle && current}}" class="card sub-card" bindtap="toggleZh">
+      <text class="sub-text">{{current.prompt}}</text>
+      <text wx:if="{{showZh}}" class="sub-zh">{{current.prompt_zh}}</text>
+    </view>
+
+    <view wx:if="{{result}}" class="card score-card">
+      <view class="score-top">
+        <text class="score-fb {{result.passed ? 'fb-ok' : 'fb-warn'}}">{{result.feedback_zh}}</text>
+        <text class="score-num">{{result.score}}</text>
+      </view>
+      <text class="score-sample">{{result.sample_answer}}</text>
+    </view>
+  </view>
+
+  <view class="controls">
+    <view wx:if="{{phase === 'recording'}}" class="side-btn side-cancel" bindtap="onCancelRecord">取消</view>
+    <view wx:else class="side-btn {{showSubtitle ? 'side-active-dark' : ''}}" bindtap="toggleSubtitle">原句</view>
+
+    <view
+      class="mic-btn {{phase === 'recording' ? 'mic-recording' : ''}}"
+      bindtap="onPrimaryPress"
+    >
+      {{phase === 'recording' ? '发送' : '说话'}}
+    </view>
+
+    <view class="side-btn next-btn" bindtap="onNext">
+      {{index + 1 < questions.length ? '下一题' : '完成'}}
+    </view>
+  </view>
+</view>

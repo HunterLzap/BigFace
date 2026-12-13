@@ -1,0 +1,9 @@
+<view class="login-wrap">
+  <text class="brand">BigFace</text>
+  <input class="field" placeholder="用户名" value="{{username}}" bindinput="onUserInput" />
+  <input class="field" password="true" placeholder="密码" value="{{password}}" bindinput="onPwdInput" bindconfirm="onLogin" />
+  <text wx:if="{{error}}" class="err">{{error}}</text>
+  <view class="btn-primary submit-btn" hover-class="btn-primary-hover" bindtap="onLogin">
+    {{loading ? '登录中...' : '登录'}}
+  </view>
+</view>

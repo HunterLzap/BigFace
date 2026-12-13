@@ -1,0 +1,220 @@
+.call-wrap {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 20rpx 40rpx 64rpx;
+}
+.call-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.head-left {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+.topic-name {
+  font-size: 30rpx;
+  font-weight: 700;
+}
+.lv-pill {
+  background: #ECEEE9;
+  color: #4B5563;
+  font-size: 22rpx;
+  font-weight: 700;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+}
+.head-right {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+}
+.mini-btn {
+  background: #FFFFFF;
+  color: #4B5563;
+  font-size: 22rpx;
+  font-weight: 700;
+  padding: 10rpx 20rpx;
+  border-radius: 999rpx;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+.timer {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #9CA3AF;
+}
+.orb-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.orb-halo {
+  position: absolute;
+  width: 360rpx;
+  height: 360rpx;
+  border-radius: 999rpx;
+  background: rgba(88, 204, 2, 0.1);
+  transition: transform 0.25s ease;
+}
+.orb-halo-recording {
+  background: rgba(88, 204, 2, 0.18);
+  transform: scale(1.16);
+}
+.orb-halo-speaking {
+  background: rgba(56, 189, 248, 0.18);
+  transform: scale(1.14);
+}
+.orb {
+  position: relative;
+  width: 280rpx;
+  height: 280rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(135deg, #86EFAC, #6EE7B7, #7DD3FC);
+  box-shadow: 0 24rpx 60rpx rgba(110, 231, 183, 0.3);
+  transition: all 0.2s ease;
+}
+.orb-recording {
+  background: linear-gradient(135deg, #58CC02, #7AE02B, #3FB300);
+  transform: scale(1.08);
+}
+.orb-speaking {
+  background: linear-gradient(135deg, #38BDF8, #60A5FA, #22C55E);
+  transform: scale(1.06);
+}
+.orb-thinking {
+  opacity: 0.85;
+  transform: scale(0.96);
+}
+.orb-glow {
+  position: absolute;
+  inset: 28rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 255, 255, 0.26);
+}
+.hint-line {
+  margin-top: 36rpx;
+  height: 36rpx;
+}
+.hint-muted {
+  font-size: 24rpx;
+  color: #9CA3AF;
+  font-weight: 600;
+}
+.hint-err {
+  font-size: 24rpx;
+  color: #EF4444;
+  font-weight: 600;
+}
+.sub-card {
+  margin-top: 20rpx;
+  width: 600rpx;
+  padding: 26rpx 32rpx;
+  text-align: center;
+}
+.sub-text {
+  display: block;
+  font-size: 30rpx;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.sub-loading {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 24rpx;
+  color: #9CA3AF;
+}
+.sub-zh {
+  display: block;
+  margin-top: 16rpx;
+  padding-top: 16rpx;
+  border-top: 2rpx solid #F3F4F6;
+  font-size: 26rpx;
+  color: #6B7280;
+}
+.hints-wrap {
+  margin-top: 20rpx;
+  width: 600rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+}
+.hint-card {
+  padding: 22rpx 28rpx;
+}
+.hint-en {
+  display: block;
+  font-size: 26rpx;
+  font-weight: 700;
+  color: #1F2937;
+}
+.hint-zh {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #6B7280;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 32rpx;
+  padding-bottom: 16rpx;
+}
+.left-group {
+  display: flex;
+  gap: 18rpx;
+}
+.side-btn {
+  width: 96rpx;
+  height: 96rpx;
+  border-radius: 999rpx;
+  background: #FFFFFF;
+  color: #4B5563;
+  font-size: 24rpx;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.05);
+}
+.side-active-dark {
+  background: #1F2937;
+  color: #FFFFFF;
+}
+.side-active-green {
+  background: #58CC02;
+  color: #FFFFFF;
+}
+.side-disabled {
+  opacity: 0.35;
+}
+.side-cancel {
+  background: #ECEEE9;
+}
+.hangup-btn {
+  background: #FEE2E2;
+  color: #EF4444;
+}
+.mic-btn {
+  width: 148rpx;
+  height: 148rpx;
+  border-radius: 999rpx;
+  background: #58CC02;
+  color: #FFFFFF;
+  font-size: 32rpx;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10rpx 0 #46A302;
+}
+.mic-recording {
+  background: #1F2937;
+  box-shadow: 0 10rpx 0 #111827;
+}

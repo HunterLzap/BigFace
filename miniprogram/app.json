@@ -1,0 +1,19 @@
+{
+  "pages": [
+    "pages/home/home",
+    "pages/login/login",
+    "pages/call/call",
+    "pages/drill/drill",
+    "pages/review/review",
+    "pages/history/history"
+  ],
+  "window": {
+    "navigationBarBackgroundColor": "#FAFAF8",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "BigFace",
+    "backgroundColor": "#FAFAF8",
+    "backgroundTextStyle": "dark"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}

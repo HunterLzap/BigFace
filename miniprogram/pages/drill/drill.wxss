@@ -1,0 +1,32 @@
+@import "../call/call.wxss";
+
+.score-card {
+  margin-top: 24rpx;
+  width: 600rpx;
+  padding: 28rpx 32rpx;
+}
+.score-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.score-fb {
+  font-size: 26rpx;
+  font-weight: 700;
+}
+.fb-ok { color: #58CC02; }
+.fb-warn { color: #D97706; }
+.score-num {
+  font-size: 40rpx;
+  font-weight: 900;
+}
+.score-sample {
+  display: block;
+  margin-top: 14rpx;
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #1F2937;
+}
+.next-btn {
+  color: #1F2937;
+}

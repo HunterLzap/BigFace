@@ -1,0 +1,15 @@
+{
+  "description": "BigFace 外语口语对话小程序",
+  "miniprogramRoot": "./",
+  "compileType": "miniprogram",
+  "setting": {
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true,
+    "urlCheck": true
+  },
+  "appid": "touristappid",
+  "projectname": "BigFace",
+  "libVersion": "3.5.0"
+}

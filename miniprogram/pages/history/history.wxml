@@ -1,0 +1,37 @@
+<view class="wrap">
+  <view class="tabs">
+    <view class="tab {{tab === 'sessions' ? 'tab-active' : ''}}" data-tab="sessions" bindtap="setTab">记录</view>
+    <view class="tab {{tab === 'expressions' ? 'tab-active' : ''}}" data-tab="expressions" bindtap="setTab">新学表达</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="empty">加载中...</view>
+
+  <view wx:elif="{{tab === 'sessions'}}">
+    <view wx:if="{{!sessions.length}}" class="empty">还没有对话记录</view>
+    <view
+      wx:for="{{sessions}}"
+      wx:key="id"
+      class="card item-card"
+      data-id="{{item.id}}"
+      bindtap="openReview"
+    >
+      <view class="row-top">
+        <view class="title-group">
+          <text class="item-title">{{item.scenario_title}}</text>
+          <text class="lv-tag">L{{item.level}}</text>
+        </view>
+        <text class="muted">{{item.user_turns}} 句</text>
+      </view>
+      <text wx:if="{{item.summary_zh}}" class="summary">{{item.summary_zh}}</text>
+    </view>
+  </view>
+
+  <view wx:else>
+    <view wx:if="{{!expressions.length}}" class="empty">完成复盘或快练后会收录地道表达</view>
+    <view wx:for="{{expressions}}" wx:key="index" class="card item-card">
+      <text class="better">{{item.better}}</text>
+      <text wx:if="{{item.original}}" class="orig">{{item.original}}</text>
+      <text wx:if="{{item.reason_zh}}" class="reason">{{item.reason_zh}}</text>
+    </view>
+  </view>
+</view>

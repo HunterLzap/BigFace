@@ -1,0 +1,9 @@
+{
+  "desc": "BigFace sitemap",
+  "rules": [
+    {
+      "action": "disallow",
+      "page": "*"
+    }
+  ]
+}

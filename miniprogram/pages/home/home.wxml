@@ -1,0 +1,185 @@
+<view class="page-wrap">
+  <!-- Top Bar -->
+  <view class="top-bar">
+    <view class="lang-pill" bindtap="openLevelDrawer">
+      <text class="lang-name">{{currentLangName}}</text>
+      <text class="lang-lv">L{{selectedLevel}}</text>
+      <text class="caret">▾</text>
+    </view>
+    <view class="top-actions">
+      <view class="icon-btn" bindtap="goHistory">记录</view>
+      <view class="icon-btn" bindtap="openSettings">设置</view>
+    </view>
+  </view>
+
+  <!-- Single minimal stats line -->
+  <view class="stats-line" bindtap="goHistory">
+    <text>连续 {{stats.streak_days}} 天</text>
+    <text class="dot">·</text>
+    <text>今日 {{stats.today_sentences}} 句</text>
+    <text class="dot">·</text>
+    <text>新学 {{stats.learned_sentences}} 句</text>
+  </view>
+
+  <!-- Main topic selection -->
+  <view class="main-area">
+    <text class="title">聊点什么</text>
+    <view class="pills-wrap">
+      <view
+        wx:for="{{scenarios}}"
+        wx:key="id"
+        class="topic-pill {{selectedScenarioId === item.id ? 'topic-pill-active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="selectScenario"
+      >
+        {{item.title}}
+      </view>
+      <view class="topic-pill topic-pill-add" bindtap="toggleAddTopic">+ 自定义</view>
+    </view>
+
+    <view wx:if="{{addingTopic}}" class="custom-row">
+      <input
+        class="custom-input"
+        placeholder="输入想聊的话题"
+        value="{{customTitle}}"
+        bindinput="onCustomInput"
+        bindconfirm="submitCustomTopic"
+      />
+      <view class="custom-ok" bindtap="submitCustomTopic">确定</view>
+    </view>
+
+    <!-- Mode Switch + Primary CTA -->
+    <view class="cta-block">
+      <view class="mode-switch">
+        <view
+          class="mode-item {{practiceMode === 'ai' ? 'mode-active' : ''}}"
+          data-mode="ai"
+          bindtap="setMode"
+        >AI 对话</view>
+        <view
+          class="mode-item {{practiceMode === 'drill' ? 'mode-active' : ''}}"
+          data-mode="drill"
+          bindtap="setMode"
+        >日常快练</view>
+      </view>
+
+      <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onStart">
+        {{starting ? '接通中...' : (practiceMode === 'drill' ? '开始快练' : '开始对话')}}
+      </view>
+    </view>
+  </view>
+
+  <!-- Level & Language Drawer -->
+  <view wx:if="{{levelDrawerOpen}}" class="mask" bindtap="closeLevelDrawer">
+    <view class="drawer" catchtap="noop">
+      <view class="drawer-head">
+        <text class="drawer-title">语种与等级</text>
+        <view class="close-btn" bindtap="closeLevelDrawer">✕</view>
+      </view>
+
+      <picker mode="selector" range="{{langLabels}}" value="{{langIndex}}" bindchange="onLangPickerChange">
+        <view class="picker-box">
+          <text class="picker-val">{{langLabels[langIndex]}}</text>
+          <text class="caret">▾</text>
+        </view>
+      </picker>
+
+      <scroll-view scroll-y class="level-list">
+        <view
+          wx:for="{{currentLevels}}"
+          wx:key="level"
+          class="level-card {{selectedLevel === item.level ? 'level-card-active' : ''}}"
+        >
+          <view class="level-row">
+            <view class="level-left" data-level="{{item.level}}" bindtap="selectLevel">
+              <text class="lv-badge {{item.level <= progress.current_level ? 'lv-unlocked' : 'lv-locked'}}">L{{item.level}}</text>
+              <text class="lv-label">{{item.label}}</text>
+              <text class="lv-ref">{{item.exam_ref}}</text>
+            </view>
+
+            <view
+              wx:if="{{item.level > progress.current_level}}"
+              class="exam-btn exam-btn-lock"
+              data-level="{{item.level}}"
+              bindtap="startExam"
+            >跳级考</view>
+            <view
+              wx:elif="{{item.level === progress.current_level && item.level < 6}}"
+              class="exam-btn {{progress.exam_ready ? 'exam-btn-ready' : 'exam-btn-lock'}}"
+              data-level="{{item.level}}"
+              bindtap="startExam"
+            >晋级考核</view>
+          </view>
+
+          <view wx:if="{{item.level === progress.current_level && item.level < 6}}" class="slots-row">
+            <view
+              wx:for="{{[0,1,2]}}"
+              wx:key="*this"
+              wx:for-item="slotIdx"
+              class="slot-bar {{slotIdx < progress.completed_slots ? 'slot-filled' : ''}}"
+            />
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+
+  <!-- Learner Experience Settings Drawer -->
+  <view wx:if="{{settingsOpen}}" class="mask" bindtap="closeSettings">
+    <view class="drawer" catchtap="noop">
+      <view class="drawer-head">
+        <text class="drawer-title">体验设置</text>
+        <view class="close-btn" bindtap="closeSettings">✕</view>
+      </view>
+
+      <view class="setting-card">
+        <text class="setting-label">语伴音色</text>
+        <picker mode="selector" range="{{voiceLabels}}" value="{{voiceIndex}}" bindchange="onVoiceChange">
+          <view class="picker-box picker-box-sub">
+            <text class="picker-val">{{voiceLabels[voiceIndex] || '默认自动'}}</text>
+            <text class="caret">▾</text>
+          </view>
+        </picker>
+      </view>
+
+      <view class="setting-card">
+        <view class="setting-row">
+          <text class="setting-label">音量</text>
+          <text class="setting-val">{{volumePercent}}%</text>
+        </view>
+        <slider min="0" max="100" value="{{volumePercent}}" activeColor="#58CC02" bindchange="onVolumeChange" />
+      </view>
+
+      <view class="setting-card">
+        <text class="setting-label">语速</text>
+        <view class="speed-row">
+          <view
+            class="speed-btn {{prefs.playbackRate === 0.85 ? 'speed-active' : ''}}"
+            data-rate="0.85"
+            bindtap="onSpeedChange"
+          >偏慢</view>
+          <view
+            class="speed-btn {{prefs.playbackRate === 1 ? 'speed-active' : ''}}"
+            data-rate="1"
+            bindtap="onSpeedChange"
+          >标准</view>
+          <view
+            class="speed-btn {{prefs.playbackRate === 1.15 ? 'speed-active' : ''}}"
+            data-rate="1.15"
+            bindtap="onSpeedChange"
+          >偏快</view>
+        </view>
+      </view>
+
+      <view class="setting-card setting-row">
+        <text class="setting-label">练习时默认显示原句</text>
+        <switch checked="{{prefs.autoSubtitle}}" color="#58CC02" bindchange="onAutoSubChange" />
+      </view>
+
+      <view wx:if="{{username}}" class="setting-card setting-row">
+        <text class="setting-label">{{username}}</text>
+        <view class="logout-btn" bindtap="onLogout">退出登录</view>
+      </view>
+    </view>
+  </view>
+</view>
