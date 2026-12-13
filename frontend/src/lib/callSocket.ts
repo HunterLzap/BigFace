@@ -1,4 +1,4 @@
-import { getSavedAccessCode, resolveAppUrl } from './api'
+import { getSavedAccessCode, getSavedUserToken, resolveAppUrl } from './api'
 
 export type ServerEvent =
   | { type: 'state'; state: 'thinking' | 'speaking' | 'idle' }
@@ -37,8 +37,10 @@ export class CallSocketClient {
   public connect(): void {
     this.closedManually = false
     const code = getSavedAccessCode()
+    const userToken = getSavedUserToken()
     const params = new URLSearchParams()
     if (code) params.set('code', code)
+    if (userToken) params.set('token', userToken)
     if (this.voiceOverride) params.set('voice', this.voiceOverride)
     const query = params.toString() ? `?${params.toString()}` : ''
     const wsUrl = new URL(resolveAppUrl(`/ws/call/${this.sessionId}${query}`))

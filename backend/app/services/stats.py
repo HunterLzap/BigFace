@@ -7,12 +7,12 @@ from typing import Any
 from ..db import get_db
 
 
-async def get_summary_stats(db_path: str | None = None) -> dict[str, Any]:
+async def get_summary_stats(db_path: str | None = None, user_id: str = "default") -> dict[str, Any]:
     """
-    Single-source-of-truth stats computed directly from SQLite sessions & turns:
+    Single-source-of-truth stats computed directly from SQLite sessions & turns for one user:
     - streak_days: consecutive days with >= 1 spoken user turn (up to today or yesterday)
     - today_sentences: user spoken turns today
-    - learned_sentences: total unique better phrasings collected in reviews
+    - learned_sentences: total unique better phrasings collected in reviews + drill mistakes
     """
     conn = await get_db(db_path)
     try:
@@ -20,20 +20,24 @@ async def get_summary_stats(db_path: str | None = None) -> dict[str, Any]:
         cur_today = await conn.execute(
             """
             SELECT COUNT(*) AS cnt
-            FROM turns
-            WHERE role = 'user' AND date(created_at, 'localtime') = date('now', 'localtime')
-            """
+            FROM turns t
+            JOIN sessions s ON s.id = t.session_id
+            WHERE s.user_id = ? AND t.role = 'user' AND date(t.created_at, 'localtime') = date('now', 'localtime')
+            """,
+            (user_id,),
         )
         today_sentences = int((await cur_today.fetchone())["cnt"])
 
         # 2. Streak days
         cur_days = await conn.execute(
             """
-            SELECT DISTINCT date(created_at, 'localtime') AS d
-            FROM turns
-            WHERE role = 'user'
+            SELECT DISTINCT date(t.created_at, 'localtime') AS d
+            FROM turns t
+            JOIN sessions s ON s.id = t.session_id
+            WHERE s.user_id = ? AND t.role = 'user'
             ORDER BY d DESC
-            """
+            """,
+            (user_id,),
         )
         day_rows = await cur_days.fetchall()
         active_dates = {
@@ -51,7 +55,8 @@ async def get_summary_stats(db_path: str | None = None) -> dict[str, Any]:
 
         # 3. Learned sentences (unique 'better' expressions from reviews + drill mistakes)
         cur_reviews = await conn.execute(
-            "SELECT review_json FROM sessions WHERE review_json IS NOT NULL"
+            "SELECT review_json FROM sessions WHERE user_id = ? AND review_json IS NOT NULL",
+            (user_id,),
         )
         seen_better: set[str] = set()
         for r in await cur_reviews.fetchall():
@@ -64,7 +69,10 @@ async def get_summary_stats(db_path: str | None = None) -> dict[str, Any]:
                 if better:
                     seen_better.add(better.lower())
 
-        cur_mistakes = await conn.execute("SELECT better FROM drill_mistakes")
+        cur_mistakes = await conn.execute(
+            "SELECT better FROM drill_mistakes WHERE user_id = ?",
+            (user_id,),
+        )
         for m in await cur_mistakes.fetchall():
             better = (m["better"] or "").strip()
             if better:

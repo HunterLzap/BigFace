@@ -194,18 +194,18 @@ async def test_review_exam_translate_cache_and_stats(tmp_path):
     assert usage["cached_tokens"] == 200
     assert usage["cache_hit_rate"] == 50.0
 
-    # Verify practice lit up 1 slot on L1
+    # Verify practice lit up 1 slot on L1 for default user
     conn = await get_db(db_file)
     try:
-        row = await (await conn.execute("SELECT current_level, completed_slots FROM language_progress WHERE language='en'")).fetchone()
+        row = await (await conn.execute("SELECT current_level, completed_slots FROM user_progress WHERE user_id='default' AND language='en'")).fetchone()
         assert row["current_level"] == 1
         assert row["completed_slots"] == 1
 
         # Seed a Level 2 jump exam session -> passing should jump directly to L3 with 0 slots
         await conn.execute(
             """
-            INSERT INTO sessions (id, scenario_title, language, level, mode, status)
-            VALUES ('exam2', 'L2 晋级考核', 'en', 2, 'exam', 'ended')
+            INSERT INTO sessions (id, user_id, scenario_title, language, level, mode, status)
+            VALUES ('exam2', 'default', 'L2 晋级考核', 'en', 2, 'exam', 'ended')
             """
         )
         for i in range(3):
@@ -237,11 +237,16 @@ async def test_review_exam_translate_cache_and_stats(tmp_path):
 
     conn = await get_db(db_file)
     try:
-        row = await (await conn.execute("SELECT current_level, completed_slots FROM language_progress WHERE language='en'")).fetchone()
+        row = await (await conn.execute("SELECT current_level, completed_slots FROM user_progress WHERE user_id='default' AND language='en'")).fetchone()
         assert row["current_level"] == 3
         assert row["completed_slots"] == 0
     finally:
         await conn.close()
+
+    # Verify another user ('u-partner') has strictly isolated 0 stats & L1 progress
+    partner_stats = await get_summary_stats(db_file, user_id="u-partner")
+    assert partner_stats["today_sentences"] == 0
+    assert partner_stats["learned_sentences"] == 0
 
 
 def test_ten_languages_and_zero_token_drill_scoring():

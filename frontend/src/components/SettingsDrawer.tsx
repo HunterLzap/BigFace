@@ -8,8 +8,10 @@ const CLIENT_VERSION = '0.2.0'
 interface SettingsDrawerProps {
   open: boolean
   language: string
+  username?: string | null
   prefs: LearnerPrefs
   onChange: (next: LearnerPrefs) => void
+  onLogout?: () => void
   onClose: () => void
 }
 
@@ -19,7 +21,7 @@ const SPEED_OPTIONS: { value: LearnerPrefs['playbackRate']; label: string }[] = 
   { value: 1.15, label: '偏快' },
 ]
 
-export function SettingsDrawer({ open, language, prefs, onChange, onClose }: SettingsDrawerProps) {
+export function SettingsDrawer({ open, language, username, prefs, onChange, onLogout, onClose }: SettingsDrawerProps) {
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'available'>('idle')
   const [voices, setVoices] = useState<VoiceOption[]>([{ id: '', label: '默认自动' }])
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false)
@@ -217,6 +219,19 @@ export function SettingsDrawer({ open, language, prefs, onChange, onClose }: Set
               </button>
             )}
           </section>
+
+          {username && onLogout && (
+            <section className="flex items-center justify-between rounded-3xl bg-white px-5 py-4">
+              <span className="text-sm font-bold text-[#1F2937]">{username}</span>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="rounded-xl bg-[#FEE2E2] px-3.5 py-1.5 text-xs font-bold text-[#EF4444] active:scale-95"
+              >
+                退出登录
+              </button>
+            </section>
+          )}
         </div>
       </div>
     </div>

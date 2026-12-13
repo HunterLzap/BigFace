@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..db import get_db, load_runtime_config
+from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..levels import LANGUAGES, LEVELS, MIN_USER_TURNS_FOR_SLOT, SLOTS_PER_LEVEL
 from ..providers import build_review_llm_provider
 from ..providers.base import LLMProvider
@@ -208,9 +208,10 @@ async def generate_or_get_review(
                     (json.dumps(item, ensure_ascii=False), session_id, int(t_idx)),
                 )
 
-        # Update L1-L6 progression
+        # Update L1-L6 progression for this session's owner
         await _update_language_progress(
             conn=conn,
+            user_id=session["user_id"] or "default",
             language=session["language"],
             session_level=session["level"],
             mode=session["mode"],
@@ -226,15 +227,17 @@ async def generate_or_get_review(
 
 async def _update_language_progress(
     conn,
+    user_id: str,
     language: str,
     session_level: int,
     mode: str,
     user_turn_count: int,
     exam_passed: bool,
 ) -> None:
+    await ensure_user_progress(conn, user_id)
     cur = await conn.execute(
-        "SELECT current_level, completed_slots FROM language_progress WHERE language = ?",
-        (language,),
+        "SELECT current_level, completed_slots FROM user_progress WHERE user_id = ? AND language = ?",
+        (user_id, language),
     )
     row = await cur.fetchone()
     if not row:
@@ -243,24 +246,23 @@ async def _update_language_progress(
         current_level, completed_slots = int(row["current_level"]), int(row["completed_slots"])
 
     if mode == "exam" and exam_passed:
-        # Passing current level unlocks next level; passing a higher jump exam sets current_level to next level (capped at 6)
         new_level = min(6, max(current_level, session_level + 1))
         new_slots = 0 if new_level > current_level else completed_slots
         await conn.execute(
             """
-            UPDATE language_progress
+            UPDATE user_progress
             SET current_level = ?, completed_slots = ?, updated_at = datetime('now')
-            WHERE language = ?
+            WHERE user_id = ? AND language = ?
             """,
-            (new_level, new_slots, language),
+            (new_level, new_slots, user_id, language),
         )
     elif mode == "practice" and session_level == current_level and user_turn_count >= MIN_USER_TURNS_FOR_SLOT:
         new_slots = min(SLOTS_PER_LEVEL, completed_slots + 1)
         await conn.execute(
             """
-            UPDATE language_progress
+            UPDATE user_progress
             SET completed_slots = ?, updated_at = datetime('now')
-            WHERE language = ?
+            WHERE user_id = ? AND language = ?
             """,
-            (new_slots, language),
+            (new_slots, user_id, language),
         )

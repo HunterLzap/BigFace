@@ -6,14 +6,14 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth import require_access
+from ..auth import AuthUser, get_current_user
 from ..db import get_db, load_runtime_config
 from ..levels import LANGUAGES
 from ..services.hint import get_reply_hints_cached
 from ..services.review import generate_or_get_review
 from ..services.translate import translate_turn_cached
 
-router = APIRouter(prefix="/api", tags=["sessions"], dependencies=[Depends(require_access)])
+router = APIRouter(prefix="/api", tags=["sessions"])
 
 
 class CreateSessionPayload(BaseModel):
@@ -25,7 +25,10 @@ class CreateSessionPayload(BaseModel):
 
 
 @router.post("/sessions")
-async def create_session(payload: CreateSessionPayload) -> dict:
+async def create_session(
+    payload: CreateSessionPayload,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     lang_code = payload.language if payload.language in LANGUAGES else "en"
     level = max(1, min(6, payload.level))
     mode = "exam" if payload.mode == "exam" else "practice"
@@ -50,10 +53,10 @@ async def create_session(payload: CreateSessionPayload) -> dict:
         session_id = uuid.uuid4().hex[:16]
         await conn.execute(
             """
-            INSERT INTO sessions (id, scenario_id, scenario_title, language, level, mode, engine_type, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+            INSERT INTO sessions (id, user_id, scenario_id, scenario_title, language, level, mode, engine_type, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
             """,
-            (session_id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type),
+            (session_id, user.id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type),
         )
         await conn.commit()
     finally:
@@ -70,7 +73,10 @@ async def create_session(payload: CreateSessionPayload) -> dict:
 
 
 @router.get("/sessions")
-async def list_sessions(limit: int = 40) -> dict:
+async def list_sessions(
+    limit: int = 40,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     conn = await get_db()
     try:
         cur = await conn.execute(
@@ -80,10 +86,11 @@ async def list_sessions(limit: int = 40) -> dict:
                 s.status, s.exam_passed, s.started_at, s.ended_at, s.review_json,
                 (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.role = 'user') AS user_turns
             FROM sessions s
+            WHERE s.user_id = ?
             ORDER BY s.started_at DESC
             LIMIT ?
             """,
-            (min(limit, 100),),
+            (user.id, min(limit, 100)),
         )
         rows = await cur.fetchall()
     finally:
@@ -116,10 +123,16 @@ async def list_sessions(limit: int = 40) -> dict:
 
 
 @router.get("/sessions/{session_id}")
-async def get_session_detail(session_id: str) -> dict:
+async def get_session_detail(
+    session_id: str,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     conn = await get_db()
     try:
-        cur = await conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        cur = await conn.execute(
+            "SELECT * FROM sessions WHERE id = ? AND user_id = ?",
+            (session_id, user.id),
+        )
         session = await cur.fetchone()
         if not session:
             raise HTTPException(status_code=404, detail="会话不存在")
@@ -166,7 +179,10 @@ async def get_session_detail(session_id: str) -> dict:
 
 
 @router.post("/sessions/{session_id}/review")
-async def create_or_get_review(session_id: str) -> dict:
+async def create_or_get_review(
+    session_id: str,
+    _user: AuthUser = Depends(get_current_user),
+) -> dict:
     try:
         review = await generate_or_get_review(session_id)
     except KeyError:
@@ -177,7 +193,11 @@ async def create_or_get_review(session_id: str) -> dict:
 
 
 @router.post("/sessions/{session_id}/turns/{turn_index}/translate")
-async def translate_turn(session_id: str, turn_index: int) -> dict:
+async def translate_turn(
+    session_id: str,
+    turn_index: int,
+    _user: AuthUser = Depends(get_current_user),
+) -> dict:
     try:
         zh = await translate_turn_cached(session_id, turn_index)
     except KeyError:
@@ -188,7 +208,11 @@ async def translate_turn(session_id: str, turn_index: int) -> dict:
 
 
 @router.post("/sessions/{session_id}/turns/{turn_index}/hint")
-async def hint_turn(session_id: str, turn_index: int) -> dict:
+async def hint_turn(
+    session_id: str,
+    turn_index: int,
+    _user: AuthUser = Depends(get_current_user),
+) -> dict:
     try:
         hints = await get_reply_hints_cached(session_id, turn_index)
     except KeyError as exc:
@@ -199,26 +223,32 @@ async def hint_turn(session_id: str, turn_index: int) -> dict:
 
 
 @router.get("/expressions")
-async def list_learned_expressions(limit: int = 80) -> dict:
+async def list_learned_expressions(
+    limit: int = 80,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     conn = await get_db()
     try:
         cur = await conn.execute(
             """
             SELECT id, language, level, started_at, review_json
             FROM sessions
-            WHERE review_json IS NOT NULL
+            WHERE user_id = ? AND review_json IS NOT NULL
             ORDER BY started_at DESC
             LIMIT 100
-            """
+            """,
+            (user.id,),
         )
         rows = await cur.fetchall()
         mcur = await conn.execute(
             """
             SELECT question_id, language, level, original, better, reason_zh, created_at
             FROM drill_mistakes
+            WHERE user_id = ?
             ORDER BY created_at DESC
             LIMIT 80
-            """
+            """,
+            (user.id,),
         )
         mistake_rows = await mcur.fetchall()
     finally:

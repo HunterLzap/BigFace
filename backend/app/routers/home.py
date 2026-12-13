@@ -6,12 +6,12 @@ import edge_tts
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth import require_access
-from ..db import get_db, load_runtime_config
+from ..auth import AuthUser, get_current_user
+from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..levels import LANGUAGES, LEVELS, SLOTS_PER_LEVEL
 from ..services.stats import get_summary_stats
 
-router = APIRouter(prefix="/api", tags=["home"], dependencies=[Depends(require_access)])
+router = APIRouter(prefix="/api", tags=["home"])
 
 
 class CreateScenarioPayload(BaseModel):
@@ -22,11 +22,16 @@ class CreateScenarioPayload(BaseModel):
 
 
 @router.get("/home")
-async def get_home(language: str = "en") -> dict:
+async def get_home(language: str = "en", user: AuthUser = Depends(get_current_user)) -> dict:
     lang_code = language if language in LANGUAGES else "en"
     conn = await get_db()
     try:
-        pcur = await conn.execute("SELECT language, current_level, completed_slots FROM language_progress")
+        await ensure_user_progress(conn, user.id)
+        await conn.commit()
+        pcur = await conn.execute(
+            "SELECT language, current_level, completed_slots FROM user_progress WHERE user_id = ?",
+            (user.id,),
+        )
         progress_map = {
             r["language"]: {
                 "current_level": int(r["current_level"]),
@@ -41,16 +46,16 @@ async def get_home(language: str = "en") -> dict:
             """
             SELECT id, title, language, level, system_prompt, opening_line, is_preset
             FROM scenarios
-            WHERE language = ?
+            WHERE language = ? AND (is_preset = 1 OR user_id = ?)
             ORDER BY is_preset DESC, level ASC, created_at DESC
             """,
-            (lang_code,),
+            (lang_code, user.id),
         )
         scenarios = [dict(r) for r in await scur.fetchall()]
     finally:
         await conn.close()
 
-    stats = await get_summary_stats()
+    stats = await get_summary_stats(user_id=user.id)
     lang_list = []
     for code, spec in LANGUAGES.items():
         prog = progress_map.get(
@@ -85,7 +90,10 @@ async def get_home(language: str = "en") -> dict:
 
 
 @router.post("/scenarios")
-async def create_scenario(payload: CreateScenarioPayload) -> dict:
+async def create_scenario(
+    payload: CreateScenarioPayload,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     title = payload.title.strip()
     if not title:
         raise HTTPException(status_code=400, detail="话题名称不能为空")
@@ -98,10 +106,10 @@ async def create_scenario(payload: CreateScenarioPayload) -> dict:
     try:
         await conn.execute(
             """
-            INSERT INTO scenarios (id, title, language, level, system_prompt, is_preset)
-            VALUES (?, ?, ?, ?, ?, 0)
+            INSERT INTO scenarios (id, title, language, level, system_prompt, is_preset, user_id)
+            VALUES (?, ?, ?, ?, ?, 0, ?)
             """,
-            (scenario_id, title, lang_code, level, prompt),
+            (scenario_id, title, lang_code, level, prompt, user.id),
         )
         await conn.commit()
     finally:
@@ -118,7 +126,10 @@ async def create_scenario(payload: CreateScenarioPayload) -> dict:
 
 
 @router.get("/voices")
-async def list_learner_voices(language: str = "en") -> dict:
+async def list_learner_voices(
+    language: str = "en",
+    _user: AuthUser = Depends(get_current_user),
+) -> dict:
     """Return selectable voices matching the active cloud TTS model and target language."""
     lang_code = language if language in LANGUAGES else "en"
     cfg = await load_runtime_config()

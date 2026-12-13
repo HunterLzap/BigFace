@@ -155,6 +155,7 @@ export interface VoiceOption {
 }
 
 const CODE_STORAGE_KEY = 'bigface_access_code'
+const USER_TOKEN_KEY = 'bigface_user_token'
 
 export function getSavedAccessCode(): string {
   return localStorage.getItem(CODE_STORAGE_KEY) || ''
@@ -162,6 +163,18 @@ export function getSavedAccessCode(): string {
 
 export function saveAccessCode(code: string): void {
   localStorage.setItem(CODE_STORAGE_KEY, code.trim())
+}
+
+export function getSavedUserToken(): string {
+  return localStorage.getItem(USER_TOKEN_KEY) || ''
+}
+
+export function saveUserToken(token: string): void {
+  if (token) {
+    localStorage.setItem(USER_TOKEN_KEY, token.trim())
+  } else {
+    localStorage.removeItem(USER_TOKEN_KEY)
+  }
 }
 
 export function resolveAppUrl(relativePath: string): string {
@@ -180,6 +193,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (code) {
     headers.set('X-Access-Code', code)
   }
+  const userToken = getSavedUserToken()
+  if (userToken) {
+    headers.set('X-User-Token', userToken)
+  }
 
   const res = await fetch(resolveAppUrl(path), { ...init, headers, credentials: 'same-origin' })
   if (!res.ok) {
@@ -196,7 +213,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  authStatus: () => request<{ required: boolean; authenticated: boolean }>('/api/auth/status'),
+  authStatus: () =>
+    request<{
+      mode: 'user' | 'code' | 'open'
+      required: boolean
+      authenticated: boolean
+      user: { id: string; username: string } | null
+    }>('/api/auth/status'),
+  login: (username: string, password: string) =>
+    request<{ ok: boolean; token: string; user: { id: string; username: string } }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   health: () => request<{ ok: boolean; version?: string }>('/api/health'),
   verifyCode: (code: string) =>
     request<{ ok: boolean }>('/api/auth/verify', {
@@ -247,6 +276,8 @@ export const api = {
     const headers = new Headers()
     const code = getSavedAccessCode()
     if (code) headers.set('X-Access-Code', code)
+    const userToken = getSavedUserToken()
+    if (userToken) headers.set('X-User-Token', userToken)
     const vq = voice ? `&voice=${encodeURIComponent(voice)}` : ''
     const res = await fetch(resolveAppUrl(`/api/drills/${encodeURIComponent(questionId)}/audio?level=${level}${vq}`), {
       headers,
@@ -263,6 +294,8 @@ export const api = {
     const headers = new Headers()
     const code = getSavedAccessCode()
     if (code) headers.set('X-Access-Code', code)
+    const userToken = getSavedUserToken()
+    if (userToken) headers.set('X-User-Token', userToken)
     const res = await fetch(resolveAppUrl('/api/drills/score-audio'), {
       method: 'POST',
       headers,

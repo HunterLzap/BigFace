@@ -75,8 +75,32 @@ CREATE TABLE IF NOT EXISTS cloned_voices (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_progress (
+    user_id TEXT NOT NULL,
+    language TEXT NOT NULL,
+    current_level INTEGER NOT NULL DEFAULT 1,
+    completed_slots INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, language)
+);
+
 CREATE TABLE IF NOT EXISTS drill_mistakes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT 'default',
     question_id TEXT NOT NULL,
     language TEXT NOT NULL,
     level INTEGER NOT NULL,
@@ -97,10 +121,33 @@ async def get_db(db_path: str | None = None) -> aiosqlite.Connection:
     return conn
 
 
+async def _safe_add_column(conn: aiosqlite.Connection, table: str, col_def: str) -> None:
+    try:
+        await conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_def}")
+    except aiosqlite.OperationalError:
+        pass
+
+
+async def ensure_user_progress(conn: aiosqlite.Connection, user_id: str) -> None:
+    for lang_code in LANGUAGES:
+        await conn.execute(
+            """
+            INSERT OR IGNORE INTO user_progress (user_id, language, current_level, completed_slots)
+            VALUES (?, ?, 1, 0)
+            """,
+            (user_id, lang_code),
+        )
+
+
 async def init_db(db_path: str | None = None) -> None:
     conn = await get_db(db_path)
     try:
         await conn.executescript(SCHEMA_SQL)
+        # Safe in-place migration for existing cloud SQLite DBs
+        await _safe_add_column(conn, "scenarios", "user_id TEXT")
+        await _safe_add_column(conn, "sessions", "user_id TEXT NOT NULL DEFAULT 'default'")
+        await _safe_add_column(conn, "drill_mistakes", "user_id TEXT NOT NULL DEFAULT 'default'")
+
         for lang_code in LANGUAGES:
             await conn.execute(
                 """
@@ -109,6 +156,22 @@ async def init_db(db_path: str | None = None) -> None:
                 """,
                 (lang_code,),
             )
+        await ensure_user_progress(conn, "default")
+        # Copy any legacy single-user progress into default user_progress on first migration
+        await conn.execute(
+            """
+            UPDATE user_progress
+            SET current_level = COALESCE(
+                    (SELECT lp.current_level FROM language_progress lp WHERE lp.language = user_progress.language),
+                    current_level
+                ),
+                completed_slots = COALESCE(
+                    (SELECT lp.completed_slots FROM language_progress lp WHERE lp.language = user_progress.language),
+                    completed_slots
+                )
+            WHERE user_id = 'default' AND current_level = 1 AND completed_slots = 0
+            """
+        )
         for sc in PRESET_SCENARIOS:
             await conn.execute(
                 """

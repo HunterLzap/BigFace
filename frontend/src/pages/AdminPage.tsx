@@ -10,6 +10,8 @@ import {
   RefreshCw,
   Trash2,
   Upload,
+  UserPlus,
+  Users,
   Volume2,
 } from 'lucide-react'
 
@@ -52,13 +54,21 @@ interface DetectedVoice {
   locale: string
 }
 
+interface AdminUser {
+  id: string
+  username: string
+  created_at: string
+  sessions_count: number
+}
+
 interface AdminData {
   config: AdminConfig
   usage: AdminUsage
   voices: ClonedVoice[]
+  users: AdminUser[]
 }
 
-type NavSection = 'overview' | 'llm' | 'asr' | 'tts' | 'voices'
+type NavSection = 'overview' | 'llm' | 'asr' | 'tts' | 'voices' | 'users'
 
 function adminApiUrl(path: string): string {
   const base = window.location.pathname.replace(/\/admin\/?$/, '')
@@ -97,6 +107,10 @@ export function AdminPage() {
   // Cloned voice upload
   const [voiceName, setVoiceName] = useState('')
   const [uploadingVoice, setUploadingVoice] = useState(false)
+  // User creation
+  const [newUsername, setNewUsername] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [creatingUser, setCreatingUser] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null)
 
@@ -340,6 +354,39 @@ export function AdminPage() {
     }
   }
 
+  const handleCreateUser = async () => {
+    setCreatingUser(true)
+    setTestResult(null)
+    try {
+      const res = await fetch(adminApiUrl('/api/admin/users'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ username: newUsername, password: newPassword }),
+      })
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.detail || '创建失败')
+      applyData(body)
+      setNewUsername('')
+      setNewPassword('')
+      setTestResult({ ok: true, text: '账号已创建' })
+    } catch (err) {
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : '创建失败' })
+    } finally {
+      setCreatingUser(false)
+    }
+  }
+
+  const handleDeleteUser = async (id: string) => {
+    const res = await fetch(adminApiUrl(`/api/admin/users/${id}`), {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      applyData(await res.json())
+    }
+  }
+
   if (!authChecked) {
     return <div className="h-full bg-[#FAFAF8]" />
   }
@@ -456,7 +503,7 @@ export function AdminPage() {
             )}
           </div>
 
-          <div className="pt-2">
+          <div className="pt-2 space-y-1">
             <button
               type="button"
               onClick={() => switchSection('voices')}
@@ -468,6 +515,18 @@ export function AdminPage() {
             >
               <AudioLines className="h-4 w-4" />
               <span>音色库</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchSection('users')}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                section === 'users'
+                  ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                  : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+              }`}
+            >
+              <Users className="h-4 w-4" />
+              <span>用户</span>
             </button>
           </div>
         </nav>
@@ -917,6 +976,72 @@ export function AdminPage() {
                         </div>
                       )
                     })
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'users' && (
+            <div className="space-y-6">
+              <h2 className="text-xl font-extrabold text-[#1F2937]">用户</h2>
+
+              <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder="用户名"
+                    className={inputClass}
+                  />
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="密码（至少 4 位）"
+                    className={inputClass}
+                  />
+                  <button
+                    type="button"
+                    disabled={creatingUser || !newUsername.trim() || newPassword.length < 4}
+                    onClick={handleCreateUser}
+                    className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#58CC02] px-5 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-50"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    创建账号
+                  </button>
+                </div>
+
+                {testResult && (
+                  <div
+                    className={`rounded-2xl px-4 py-3 text-xs font-semibold ${
+                      testResult.ok ? 'bg-[#58CC02]/12 text-[#3F9700]' : 'bg-red-50 text-red-600'
+                    }`}
+                  >
+                    {testResult.text}
+                  </div>
+                )}
+
+                <div className="divide-y divide-[#F3F4F6] pt-2">
+                  {!data || data.users.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-[#9CA3AF]">暂无账号</div>
+                  ) : (
+                    data.users.map((u) => (
+                      <div key={u.id} className="flex items-center justify-between py-3.5">
+                        <div>
+                          <div className="text-sm font-bold text-[#1F2937]">{u.username}</div>
+                          <div className="text-xs text-[#9CA3AF]">通话 {u.sessions_count} 次</div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="删除用户"
+                          onClick={() => handleDeleteUser(u.id)}
+                          className="flex h-8 w-8 items-center justify-center rounded-xl text-[#9CA3AF] hover:bg-red-50 hover:text-red-500"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ))
                   )}
                 </div>
               </div>

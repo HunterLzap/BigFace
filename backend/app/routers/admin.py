@@ -9,9 +9,9 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 
-from ..auth import check_admin_secret, is_admin_auth_enabled, require_admin
+from ..auth import check_admin_secret, hash_password, is_admin_auth_enabled, require_admin
 from ..config import BASE_CONFIG
-from ..db import get_db, load_runtime_config
+from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..providers.asr_openai import OpenAICompatibleASR
 from ..providers.llm_openai import OpenAICompatibleLLM
 from ..providers.tts_edge import EdgeTTSProvider
@@ -67,6 +67,11 @@ class DetectVoicesPayload(BaseModel):
     api_key: str = ""
 
 
+class CreateUserPayload(BaseModel):
+    username: str
+    password: str
+
+
 @router.get("/api/admin/auth/status")
 async def admin_auth_status(request: Request) -> dict:
     required = is_admin_auth_enabled()
@@ -107,6 +112,15 @@ async def _get_admin_overview() -> dict:
             "SELECT id, name, voice_ref, audio_path, created_at FROM cloned_voices ORDER BY created_at DESC"
         )
         voices = [dict(r) for r in await vcur.fetchall()]
+        ucur = await conn.execute(
+            """
+            SELECT u.id, u.username, u.created_at,
+                   (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions_count
+            FROM users u
+            ORDER BY u.created_at ASC
+            """
+        )
+        users = [dict(r) for r in await ucur.fetchall()]
     finally:
         await conn.close()
 
@@ -118,6 +132,7 @@ async def _get_admin_overview() -> dict:
             "user_turns_count": user_turns_count,
         },
         "voices": voices,
+        "users": users,
     }
 
 
@@ -390,6 +405,48 @@ async def delete_cloned_voice(voice_id: str) -> dict:
             except Exception:
                 pass
         await conn.execute("DELETE FROM cloned_voices WHERE id = ?", (voice_id,))
+        await conn.commit()
+    finally:
+        await conn.close()
+
+    return await _get_admin_overview()
+
+
+@router.post("/api/admin/users", dependencies=[Depends(require_admin)])
+async def create_user_account(payload: CreateUserPayload) -> dict:
+    uname = payload.username.strip()
+    pwd = payload.password.strip()
+    if len(uname) < 1 or len(pwd) < 4:
+        raise HTTPException(status_code=400, detail="用户名不能为空且密码至少 4 位")
+
+    user_id = f"u-{uuid.uuid4().hex[:10]}"
+    conn = await get_db()
+    try:
+        existing = await (
+            await conn.execute("SELECT id FROM users WHERE username = ?", (uname,))
+        ).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="该用户名已存在")
+
+        await conn.execute(
+            "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
+            (user_id, uname, hash_password(pwd)),
+        )
+        await ensure_user_progress(conn, user_id)
+        await conn.commit()
+    finally:
+        await conn.close()
+
+    return await _get_admin_overview()
+
+
+@router.delete("/api/admin/users/{user_id}", dependencies=[Depends(require_admin)])
+async def delete_user_account(user_id: str) -> dict:
+    conn = await get_db()
+    try:
+        await conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
+        await conn.execute("DELETE FROM user_progress WHERE user_id = ?", (user_id,))
+        await conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         await conn.commit()
     finally:
         await conn.close()

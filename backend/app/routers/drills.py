@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from ..auth import require_access
-from ..db import get_db, load_runtime_config
+from ..auth import AuthUser, get_current_user
+from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..engines import build_voice_engine
 from ..levels import LANGUAGES, SLOTS_PER_LEVEL
 from ..providers import build_asr_provider
 from ..services.drill import DRILL_BY_ID, get_drills_for_language, score_drill_answer
 
-router = APIRouter(prefix="/api/drills", tags=["drills"], dependencies=[Depends(require_access)])
+router = APIRouter(prefix="/api/drills", tags=["drills"])
 
 
 class ScoreTextPayload(BaseModel):
@@ -26,13 +26,22 @@ class CompleteDrillPayload(BaseModel):
 
 
 @router.get("")
-async def list_drills(language: str = "en", level: int = 1) -> dict:
+async def list_drills(
+    language: str = "en",
+    level: int = 1,
+    _user: AuthUser = Depends(get_current_user),
+) -> dict:
     lang_code = language if language in LANGUAGES else "en"
     return {"questions": get_drills_for_language(lang_code, level)}
 
 
 @router.get("/{question_id}/audio")
-async def get_drill_audio(question_id: str, level: int = 1, voice: str = ""):
+async def get_drill_audio(
+    question_id: str,
+    level: int = 1,
+    voice: str = "",
+    _user: AuthUser = Depends(get_current_user),
+):
     q = DRILL_BY_ID.get(question_id)
     if not q:
         raise HTTPException(status_code=404, detail="题目不存在")
@@ -50,7 +59,7 @@ async def get_drill_audio(question_id: str, level: int = 1, voice: str = ""):
     return Response(content=audio, media_type="audio/mpeg")
 
 
-async def _record_drill_mistake_if_needed(question_id: str, result: dict) -> None:
+async def _record_drill_mistake_if_needed(user_id: str, question_id: str, result: dict) -> None:
     """Persist sub-optimal drill answers (< 80) into drill_mistakes so nothing is lost."""
     if result.get("score", 100) >= 80 or not result.get("transcript"):
         return
@@ -61,10 +70,11 @@ async def _record_drill_mistake_if_needed(question_id: str, result: dict) -> Non
     try:
         await conn.execute(
             """
-            INSERT INTO drill_mistakes (question_id, language, level, original, better, reason_zh)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO drill_mistakes (user_id, question_id, language, level, original, better, reason_zh)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user_id,
                 q.id,
                 q.language,
                 q.level,
@@ -79,12 +89,15 @@ async def _record_drill_mistake_if_needed(question_id: str, result: dict) -> Non
 
 
 @router.post("/score-text")
-async def score_drill_text(payload: ScoreTextPayload) -> dict:
+async def score_drill_text(
+    payload: ScoreTextPayload,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     try:
         res = score_drill_answer(payload.question_id, payload.transcript)
     except KeyError:
         raise HTTPException(status_code=404, detail="题目不存在")
-    await _record_drill_mistake_if_needed(payload.question_id, res)
+    await _record_drill_mistake_if_needed(user.id, payload.question_id, res)
     return res
 
 
@@ -93,6 +106,7 @@ async def score_drill_audio(
     question_id: str = Form(...),
     mime_type: str = Form("audio/webm"),
     file: UploadFile = File(...),
+    user: AuthUser = Depends(get_current_user),
 ) -> dict:
     q = DRILL_BY_ID.get(question_id)
     if not q:
@@ -107,12 +121,15 @@ async def score_drill_audio(
         raise HTTPException(status_code=400, detail=str(exc))
 
     res = score_drill_answer(question_id, transcript)
-    await _record_drill_mistake_if_needed(question_id, res)
+    await _record_drill_mistake_if_needed(user.id, question_id, res)
     return res
 
 
 @router.post("/complete")
-async def complete_drill_set(payload: CompleteDrillPayload) -> dict:
+async def complete_drill_set(
+    payload: CompleteDrillPayload,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
     """Record a completed 0-token drill set into progress slots if passed >= 2 questions."""
     lang_code = payload.language if payload.language in LANGUAGES else "en"
     if payload.passed_count < 2:
@@ -120,20 +137,21 @@ async def complete_drill_set(payload: CompleteDrillPayload) -> dict:
 
     conn = await get_db()
     try:
+        await ensure_user_progress(conn, user.id)
         cur = await conn.execute(
-            "SELECT current_level, completed_slots FROM language_progress WHERE language = ?",
-            (lang_code,),
+            "SELECT current_level, completed_slots FROM user_progress WHERE user_id = ? AND language = ?",
+            (user.id, lang_code),
         )
         row = await cur.fetchone()
         if row and int(row["current_level"]) == payload.level:
             new_slots = min(SLOTS_PER_LEVEL, int(row["completed_slots"]) + 1)
             await conn.execute(
                 """
-                UPDATE language_progress
+                UPDATE user_progress
                 SET completed_slots = ?, updated_at = datetime('now')
-                WHERE language = ?
+                WHERE user_id = ? AND language = ?
                 """,
-                (new_slots, lang_code),
+                (new_slots, user.id, lang_code),
             )
             await conn.commit()
             return {"slot_incremented": True, "completed_slots": new_slots}

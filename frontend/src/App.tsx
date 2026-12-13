@@ -4,6 +4,7 @@ import { SettingsDrawer } from './components/SettingsDrawer'
 import {
   api,
   saveAccessCode,
+  saveUserToken,
   type HomeData,
   type SessionDetail,
   type SessionMeta,
@@ -38,8 +39,12 @@ export function App() {
 
 function LearnerApp() {
   const [authChecked, setAuthChecked] = useState(false)
+  const [authMode, setAuthMode] = useState<'user' | 'code' | 'open'>('open')
   const [authenticated, setAuthenticated] = useState(false)
+  const [currentUsername, setCurrentUsername] = useState<string | null>(null)
   const [accessInput, setAccessInput] = useState('')
+  const [loginUsername, setLoginUsername] = useState('')
+  const [loginPassword, setLoginPassword] = useState('')
   const [authError, setAuthError] = useState('')
 
   const [language, setLanguage] = useState('en')
@@ -87,7 +92,9 @@ function LearnerApp() {
     api
       .authStatus()
       .then((res) => {
+        setAuthMode(res.mode)
         setAuthenticated(res.authenticated)
+        setCurrentUsername(res.user?.username || null)
         setAuthChecked(true)
         if (res.authenticated) {
           loadHome(language).catch(() => {})
@@ -106,6 +113,29 @@ function LearnerApp() {
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : '口令不正确')
     }
+  }
+
+  const handleUserLogin = async () => {
+    setAuthError('')
+    try {
+      const res = await api.login(loginUsername, loginPassword)
+      saveUserToken(res.token)
+      setCurrentUsername(res.user.username)
+      setAuthenticated(true)
+      setLoginPassword('')
+      await loadHome(language)
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : '用户名或密码错误')
+    }
+  }
+
+  const handleLogout = async () => {
+    await api.logout().catch(() => {})
+    saveUserToken('')
+    setCurrentUsername(null)
+    setAuthenticated(false)
+    setSettingsOpen(false)
+    setScreen({ name: 'home' })
   }
 
   const handleSelectLanguage = async (code: string) => {
@@ -160,6 +190,38 @@ function LearnerApp() {
   }
 
   if (!authenticated) {
+    if (authMode === 'user') {
+      return (
+        <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-8">
+          <h1 className="text-2xl font-extrabold text-[#1F2937]">BigFace</h1>
+          <input
+            value={loginUsername}
+            onChange={(e) => setLoginUsername(e.target.value)}
+            placeholder="用户名"
+            className="mt-8 w-full rounded-2xl bg-white px-5 py-3.5 text-base outline-none shadow-[0_2px_10px_rgba(0,0,0,0.04)] focus:ring-2 focus:ring-[#58CC02]/40"
+          />
+          <input
+            type="password"
+            value={loginPassword}
+            onChange={(e) => setLoginPassword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleUserLogin()
+            }}
+            placeholder="密码"
+            className="mt-3 w-full rounded-2xl bg-white px-5 py-3.5 text-base outline-none shadow-[0_2px_10px_rgba(0,0,0,0.04)] focus:ring-2 focus:ring-[#58CC02]/40"
+          />
+          {authError && <p className="mt-3 text-xs text-red-500">{authError}</p>}
+          <button
+            type="button"
+            onClick={handleUserLogin}
+            className="mt-5 w-full rounded-2xl bg-[#58CC02] py-3.5 text-base font-bold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5"
+          >
+            登录
+          </button>
+        </div>
+      )
+    }
+
     return (
       <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-8">
         <h1 className="text-2xl font-extrabold text-[#1F2937]">BigFace</h1>
@@ -265,8 +327,10 @@ function LearnerApp() {
       <SettingsDrawer
         open={settingsOpen}
         language={language}
+        username={currentUsername}
         prefs={prefs}
         onChange={setPrefs}
+        onLogout={currentUsername ? handleLogout : undefined}
         onClose={() => setSettingsOpen(false)}
       />
     </div>

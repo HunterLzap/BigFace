@@ -5,7 +5,7 @@ import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from ..auth import check_ws_access
+from ..auth import resolve_ws_user
 from ..db import get_db, load_runtime_config
 from ..engines import build_voice_engine
 from ..levels import build_system_prompt, get_opening_line
@@ -92,7 +92,8 @@ async def _mark_session_ended(session_id: str) -> None:
 
 @router.websocket("/ws/call/{session_id}")
 async def call_websocket(websocket: WebSocket, session_id: str) -> None:
-    if not check_ws_access(websocket):
+    ws_user = await resolve_ws_user(websocket)
+    if not ws_user:
         await websocket.close(code=4401)
         return
 
@@ -102,6 +103,9 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     except KeyError:
         await websocket.send_json({"type": "error", "message": "会话不存在"})
         await websocket.close(code=4404)
+        return
+    if session.get("user_id", "default") != ws_user.id:
+        await websocket.close(code=4403)
         return
 
     cfg = await load_runtime_config()
