@@ -144,6 +144,11 @@ export interface DrillScoreResult {
   feedback_zh: string
 }
 
+export interface ReplyHint {
+  text: string
+  zh: string
+}
+
 const CODE_STORAGE_KEY = 'bigface_access_code'
 
 export function getSavedAccessCode(): string {
@@ -187,6 +192,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   authStatus: () => request<{ required: boolean; authenticated: boolean }>('/api/auth/status'),
+  health: () => request<{ ok: boolean; version?: string }>('/api/health'),
   verifyCode: (code: string) =>
     request<{ ok: boolean }>('/api/auth/verify', {
       method: 'POST',
@@ -216,6 +222,11 @@ export const api = {
   translateTurn: (sessionId: string, turnIndex: number) =>
     request<{ translation_zh: string }>(
       `/api/sessions/${sessionId}/turns/${turnIndex}/translate`,
+      { method: 'POST' },
+    ),
+  hintTurn: (sessionId: string, turnIndex: number) =>
+    request<{ hints: ReplyHint[] }>(
+      `/api/sessions/${sessionId}/turns/${turnIndex}/hint`,
       { method: 'POST' },
     ),
   listExpressions: () => request<{ expressions: LearnedExpression[] }>('/api/expressions'),

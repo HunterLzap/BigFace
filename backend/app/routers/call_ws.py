@@ -257,6 +257,18 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     if active_task and not active_task.done():
                         active_task.cancel()
                     active_task = asyncio.create_task(run_turn(None, "", data.get("text") or ""))
+                elif mtype == "switch_topic":
+                    if session["mode"] == "exam":
+                        continue
+                    if active_task and not active_task.done():
+                        active_task.cancel()
+                    active_task = asyncio.create_task(
+                        run_turn(
+                            None,
+                            "",
+                            "Let's switch to a completely different, fun everyday topic. Ask me a fresh opening question!",
+                        )
+                    )
                 elif mtype == "interrupt":
                     if active_task and not active_task.done():
                         active_task.cancel()

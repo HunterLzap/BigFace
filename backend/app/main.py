@@ -37,9 +37,12 @@ app.include_router(sessions.router)
 app.include_router(call_ws.router)
 
 
+APP_VERSION = "0.2.0"
+
+
 @app.get("/api/health")
 async def health() -> dict:
-    return {"ok": True}
+    return {"ok": True, "version": APP_VERSION}
 
 
 # Serve built PWA frontend when present (single-container production mode)

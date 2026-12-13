@@ -1,5 +1,9 @@
-import { Volume2, X } from 'lucide-react'
+import { useState } from 'react'
+import { RefreshCw, Volume2, X } from 'lucide-react'
+import { api } from '../lib/api'
 import type { LearnerPrefs } from '../lib/prefs'
+
+const CLIENT_VERSION = '0.2.0'
 
 interface SettingsDrawerProps {
   open: boolean
@@ -15,7 +19,29 @@ const SPEED_OPTIONS: { value: LearnerPrefs['playbackRate']; label: string }[] = 
 ]
 
 export function SettingsDrawer({ open, prefs, onChange, onClose }: SettingsDrawerProps) {
+  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'available'>('idle')
+
   if (!open) return null
+
+  const handleCheckUpdate = async () => {
+    setUpdateStatus('checking')
+    try {
+      const res = await api.health()
+      if (res.version && res.version !== CLIENT_VERSION) {
+        setUpdateStatus('available')
+      } else {
+        setUpdateStatus('latest')
+      }
+    } catch {
+      setUpdateStatus('idle')
+    }
+  }
+
+  const handleApplyUpdate = () => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('_v', String(Date.now()))
+    window.location.replace(url.toString())
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 backdrop-blur-[2px]">
@@ -97,6 +123,32 @@ export function SettingsDrawer({ open, prefs, onChange, onClose }: SettingsDrawe
                 }`}
               />
             </button>
+          </section>
+
+          {/* Lightweight OTA update check */}
+          <section className="flex items-center justify-between rounded-3xl bg-white px-5 py-4">
+            <span className="text-sm font-bold text-[#1F2937]">版本 {CLIENT_VERSION}</span>
+            {updateStatus === 'available' ? (
+              <button
+                type="button"
+                onClick={handleApplyUpdate}
+                className="rounded-xl bg-[#58CC02] px-3.5 py-1.5 text-xs font-bold text-white active:scale-95"
+              >
+                立即更新
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={updateStatus === 'checking'}
+                onClick={handleCheckUpdate}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FAFAF8] px-3.5 py-1.5 text-xs font-bold text-[#4B5563] active:scale-95 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`}
+                />
+                {updateStatus === 'latest' ? '已是最新' : '检查更新'}
+              </button>
+            )}
           </section>
         </div>
       </div>

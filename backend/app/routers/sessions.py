@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from ..auth import require_access
 from ..db import get_db, load_runtime_config
 from ..levels import LANGUAGES
+from ..services.hint import get_reply_hints_cached
 from ..services.review import generate_or_get_review
 from ..services.translate import translate_turn_cached
 
@@ -184,6 +185,17 @@ async def translate_turn(session_id: str, turn_index: int) -> dict:
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"translation_zh": zh}
+
+
+@router.post("/sessions/{session_id}/turns/{turn_index}/hint")
+async def hint_turn(session_id: str, turn_index: int) -> dict:
+    try:
+        hints = await get_reply_hints_cached(session_id, turn_index)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"hints": hints}
 
 
 @router.get("/expressions")

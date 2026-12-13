@@ -83,6 +83,12 @@ export class CallSocketClient {
     }
   }
 
+  public sendSwitchTopic(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'switch_topic' }))
+    }
+  }
+
   public sendEndCall(): void {
     this.closedManually = true
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Captions, Mic, PhoneOff, Send, X } from 'lucide-react'
+import { Captions, Lightbulb, Mic, PhoneOff, Send, Shuffle, X } from 'lucide-react'
 import { BreathingOrb, type OrbPhase } from '../components/BreathingOrb'
-import { api, type SessionMeta } from '../lib/api'
+import { api, type ReplyHint, type SessionMeta } from '../lib/api'
 import { SeamlessAudioPlayer } from '../lib/audioPlayer'
 import { VoiceRecorder } from '../lib/audioRecorder'
 import { CallSocketClient } from '../lib/callSocket'
@@ -29,12 +29,15 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
 
   const isExam = session.mode === 'exam'
 
-  // Subtitle & on-demand translation (disabled in exam mode)
+  // Subtitle, translation & reply hints (disabled in exam mode)
   const [showSubtitle, setShowSubtitle] = useState(autoSubtitle && !isExam)
   const [lastTurnIndex, setLastTurnIndex] = useState<number | null>(null)
   const [lastSentence, setLastSentence] = useState('')
   const [translationZh, setTranslationZh] = useState('')
   const [translating, setTranslating] = useState(false)
+  const [showHints, setShowHints] = useState(false)
+  const [hints, setHints] = useState<ReplyHint[]>([])
+  const [loadingHints, setLoadingHints] = useState(false)
 
   const socketRef = useRef<CallSocketClient | null>(null)
   const recorderRef = useRef<VoiceRecorder>(new VoiceRecorder())
@@ -94,6 +97,8 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
           setLastTurnIndex(ev.turn_index)
           setLastSentence(ev.text || '')
           setTranslationZh('')
+          setShowHints(false)
+          setHints([])
           setErrorMsg('')
         } else if (ev.type === 'transcript_delta') {
           setLastSentence((prev) => prev + ev.delta)
@@ -178,11 +183,12 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
       socketRef.current?.sendInterrupt()
     }
 
-    // Auto-hide subtitle when learner starts speaking next turn (unless autoSubtitle enabled)
+    // Auto-hide subtitle & hints when learner starts speaking next turn
     if (!autoSubtitle) {
       setShowSubtitle(false)
     }
     setTranslationZh('')
+    setShowHints(false)
 
     try {
       await recorderRef.current.start()
@@ -211,6 +217,38 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
     }
   }
 
+  const handleToggleHints = async () => {
+    if (isExam || lastTurnIndex === null) return
+    if (showHints) {
+      setShowHints(false)
+      return
+    }
+    setShowHints(true)
+    if (hints.length > 0 || loadingHints) return
+    setLoadingHints(true)
+    try {
+      const res = await api.hintTurn(session.session_id, lastTurnIndex)
+      setHints(res.hints)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '提示加载失败')
+      setShowHints(false)
+    } finally {
+      setLoadingHints(false)
+    }
+  }
+
+  const handleSwitchTopic = () => {
+    if (isExam) return
+    audioPlayer.unlock()
+    audioPlayer.stop()
+    recorderRef.current.cancel()
+    setShowHints(false)
+    setHints([])
+    setTranslationZh('')
+    setPhase('thinking')
+    socketRef.current?.sendSwitchTopic()
+  }
+
   const handleHangUp = () => {
     recorderRef.current.cancel()
     audioPlayer.stop()
@@ -231,9 +269,21 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
             L{session.level}
           </span>
         </div>
-        <span className="tabular-nums text-sm font-semibold text-[#9CA3AF]">
-          {connected ? formatDuration(elapsedSec) : '重连中'}
-        </span>
+        <div className="flex items-center gap-3">
+          {!isExam && (
+            <button
+              type="button"
+              aria-label="换话题"
+              onClick={handleSwitchTopic}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-[#6B7280] shadow-[0_2px_8px_rgba(0,0,0,0.04)] active:scale-95"
+            >
+              <Shuffle className="h-4 w-4" />
+            </button>
+          )}
+          <span className="tabular-nums text-sm font-semibold text-[#9CA3AF]">
+            {connected ? formatDuration(elapsedSec) : '重连中'}
+          </span>
+        </div>
       </header>
 
       {/* Center focal breathing orb + optional single-sentence subtitle */}
@@ -266,12 +316,32 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
             )}
           </button>
         )}
+        {/* On-demand reply hints when learner is stuck (disabled in exam) */}
+        {!isExam && showHints && (
+          <div className="mt-3 w-full max-w-xs space-y-2">
+            {loadingHints ? (
+              <div className="rounded-2xl bg-white px-4 py-3 text-center text-xs text-[#9CA3AF]">
+                ...
+              </div>
+            ) : (
+              hints.map((h, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-2xl bg-white px-4 py-3 shadow-[0_4px_14px_rgba(0,0,0,0.04)]"
+                >
+                  <p className="text-sm font-bold text-[#1F2937]">{h.text}</p>
+                  {h.zh && <p className="mt-0.5 text-xs text-[#6B7280]">{h.zh}</p>}
+                </div>
+              ))
+            )}
+          </div>
+        )}
       </main>
 
       {/* Bottom minimalist controls */}
       <footer className="pb-4">
-        <div className="flex items-center justify-center gap-8">
-          {/* Left button: Subtitle toggle (or cancel while recording) */}
+        <div className="flex items-center justify-center gap-5">
+          {/* Left group: Subtitle + Reply Hint (or cancel while recording) */}
           {phase === 'recording' ? (
             <button
               type="button"
@@ -282,19 +352,36 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
               <X className="h-6 w-6" />
             </button>
           ) : (
-            <button
-              type="button"
-              aria-label="查看原句"
-              disabled={isExam || !lastSentence}
-              onClick={() => setShowSubtitle((v) => !v)}
-              className={`flex h-14 w-14 items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-30 ${
-                showSubtitle
-                  ? 'bg-[#1F2937] text-white'
-                  : 'bg-white text-[#4B5563] shadow-[0_2px_10px_rgba(0,0,0,0.05)]'
-              }`}
-            >
-              <Captions className="h-6 w-6" />
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                aria-label="查看原句"
+                disabled={isExam || !lastSentence}
+                onClick={() => setShowSubtitle((v) => !v)}
+                className={`flex h-13 w-13 items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-30 ${
+                  showSubtitle
+                    ? 'bg-[#1F2937] text-white'
+                    : 'bg-white text-[#4B5563] shadow-[0_2px_10px_rgba(0,0,0,0.05)]'
+                }`}
+              >
+                <Captions className="h-5 w-5" />
+              </button>
+              {!isExam && (
+                <button
+                  type="button"
+                  aria-label="接话提示"
+                  disabled={lastTurnIndex === null}
+                  onClick={handleToggleHints}
+                  className={`flex h-13 w-13 items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-30 ${
+                    showHints
+                      ? 'bg-[#58CC02] text-white'
+                      : 'bg-white text-[#4B5563] shadow-[0_2px_10px_rgba(0,0,0,0.05)]'
+                  }`}
+                >
+                  <Lightbulb className="h-5 w-5" />
+                </button>
+              )}
+            </div>
           )}
 
           {/* Center primary action: Tap to speak / Tap to send */}
