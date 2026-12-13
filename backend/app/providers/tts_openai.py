@@ -3,8 +3,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-import httpx
-
+from ..http_client import get_http_client
 from ..levels import LEVELS
 from .base import TTSProvider
 
@@ -68,8 +67,8 @@ class OpenAICompatibleTTS(TTSProvider):
             payload["voice"] = ""
             payload["references"] = [{"audio": f"data:{mime};base64,{b64_audio}", "text": ""}]
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"TTS 请求失败 ({resp.status_code}): {resp.text[:200]}")
-            return resp.content
+        client = get_http_client()
+        resp = await client.post(url, headers=headers, json=payload, timeout=self.timeout)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"TTS 请求失败 ({resp.status_code}): {resp.text[:200]}")
+        return resp.content

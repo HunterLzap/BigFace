@@ -105,6 +105,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
         return
 
     cfg = await load_runtime_config()
+    client_voice = (websocket.query_params.get("voice") or "").strip()
     engine = build_voice_engine(cfg)
     system_prompt = build_system_prompt(
         language_code=session["language"],
@@ -140,7 +141,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                 opening_text=opening_text,
                 language=session["language"],
                 level=session["level"],
-                voice_override=cfg.tts_voice,
+                voice_override=client_voice or cfg.tts_voice,
             )
             if audio:
                 await websocket.send_bytes(audio)
@@ -181,7 +182,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     history=history,
                     language=session["language"],
                     level=session["level"],
-                    voice_override=live_cfg.tts_voice,
+                    voice_override=client_voice or live_cfg.tts_voice,
                 )
             else:
                 stream = live_engine.process_user_text(
@@ -190,7 +191,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     history=history,
                     language=session["language"],
                     level=session["level"],
-                    voice_override=live_cfg.tts_voice,
+                    voice_override=client_voice or live_cfg.tts_voice,
                 )
 
             async for ev in stream:

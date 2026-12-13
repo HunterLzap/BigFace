@@ -10,6 +10,7 @@ interface CallPageProps {
   session: SessionMeta
   audioPlayer: SeamlessAudioPlayer
   autoSubtitle: boolean
+  voiceOverride: string
   onCallEnded: (sessionId: string) => void
 }
 
@@ -19,7 +20,7 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: CallPageProps) {
+export function CallPage({ session, audioPlayer, autoSubtitle, voiceOverride, onCallEnded }: CallPageProps) {
   const [phase, setPhase] = useState<OrbPhase>('thinking')
   const [audioLevel, setAudioLevel] = useState(0)
   const [elapsedSec, setElapsedSec] = useState(0)
@@ -125,6 +126,7 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
         audioPlayer.enqueueAudio(audioBuf).catch(() => {})
       },
       (isConn) => setConnected(isConn),
+      voiceOverride,
     )
 
     socketRef.current = client
@@ -135,7 +137,7 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
       audioPlayer.stop()
       client.close()
     }
-  }, [session.session_id, audioPlayer, onCallEnded])
+  }, [session.session_id, audioPlayer, voiceOverride, onCallEnded])
 
   const flashReplayHint = (label: string) => {
     setReplayHint(label)

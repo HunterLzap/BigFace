@@ -2,6 +2,7 @@ export interface LearnerPrefs {
   volume: number // 0.0 - 1.0
   playbackRate: 0.85 | 1.0 | 1.15
   autoSubtitle: boolean
+  voiceOverride: string
 }
 
 const PREFS_KEY = 'bigface_learner_prefs'
@@ -10,6 +11,7 @@ export const DEFAULT_PREFS: LearnerPrefs = {
   volume: 1.0,
   playbackRate: 1.0,
   autoSubtitle: false,
+  voiceOverride: '',
 }
 
 export function loadLearnerPrefs(): LearnerPrefs {
@@ -23,6 +25,7 @@ export function loadLearnerPrefs(): LearnerPrefs {
       volume,
       playbackRate: rate,
       autoSubtitle: Boolean(parsed.autoSubtitle),
+      voiceOverride: typeof parsed.voiceOverride === 'string' ? parsed.voiceOverride : '',
     }
   } catch {
     return DEFAULT_PREFS

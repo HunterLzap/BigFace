@@ -3,8 +3,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-import httpx
-
+from ..http_client import get_http_client
 from .base import TTSProvider
 
 
@@ -72,13 +71,13 @@ class MiMoTTSProvider(TTSProvider):
             "audio": audio_cfg,
         }
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"MiMo-TTS 请求失败 ({resp.status_code}): {resp.text[:200]}")
-            body = resp.json()
-            audio_obj = (((body.get("choices") or [{}])[0].get("message") or {}).get("audio")) or {}
-            b64_data = audio_obj.get("data") or ""
-            if not b64_data:
-                raise RuntimeError("MiMo-TTS 未返回音频数据，请检查模型名与音色配置")
-            return base64.b64decode(b64_data)
+        client = get_http_client()
+        resp = await client.post(url, headers=headers, json=payload, timeout=self.timeout)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"MiMo-TTS 请求失败 ({resp.status_code}): {resp.text[:200]}")
+        body = resp.json()
+        audio_obj = (((body.get("choices") or [{}])[0].get("message") or {}).get("audio")) or {}
+        b64_data = audio_obj.get("data") or ""
+        if not b64_data:
+            raise RuntimeError("MiMo-TTS 未返回音频数据，请检查模型名与音色配置")
+        return base64.b64decode(b64_data)

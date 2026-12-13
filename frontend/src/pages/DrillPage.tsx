@@ -10,6 +10,7 @@ interface DrillPageProps {
   level: number
   audioPlayer: SeamlessAudioPlayer
   autoSubtitle: boolean
+  voiceOverride: string
   onFinish: () => void
 }
 
@@ -18,6 +19,7 @@ export function DrillPage({
   level,
   audioPlayer,
   autoSubtitle,
+  voiceOverride,
   onFinish,
 }: DrillPageProps) {
   const [questions, setQuestions] = useState<DrillQuestion[]>([])
@@ -55,7 +57,7 @@ export function DrillPage({
       setErrorMsg('')
       audioPlayer.beginNewReply()
       try {
-        const buf = await api.fetchDrillAudio(q.id, level)
+        const buf = await api.fetchDrillAudio(q.id, level, voiceOverride)
         setPhase('speaking')
         await audioPlayer.enqueueAudio(buf)
       } catch (err) {
@@ -63,7 +65,7 @@ export function DrillPage({
         setPhase('idle')
       }
     },
-    [audioPlayer, level],
+    [audioPlayer, level, voiceOverride],
   )
 
   useEffect(() => {

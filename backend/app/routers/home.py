@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import uuid
 
+import edge_tts
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import require_access
-from ..db import get_db
+from ..db import get_db, load_runtime_config
 from ..levels import LANGUAGES, LEVELS, SLOTS_PER_LEVEL
 from ..services.stats import get_summary_stats
 
@@ -114,3 +115,48 @@ async def create_scenario(payload: CreateScenarioPayload) -> dict:
         "system_prompt": prompt,
         "is_preset": 0,
     }
+
+
+@router.get("/voices")
+async def list_learner_voices(language: str = "en") -> dict:
+    """Return selectable voices matching the active cloud TTS model and target language."""
+    lang_code = language if language in LANGUAGES else "en"
+    cfg = await load_runtime_config()
+    provider = (cfg.tts_provider or "edge").lower()
+    voices: list[dict[str, str]] = [{"id": "", "label": "默认自动"}]
+
+    if provider == "edge":
+        try:
+            all_voices = await edge_tts.list_voices()
+            for v in all_voices:
+                short_name = v.get("ShortName", "")
+                locale = v.get("Locale", "")
+                gender = "女" if v.get("Gender") == "Female" else "男"
+                if locale.lower().startswith(f"{lang_code}-"):
+                    # Friendly short label like "Ava · 美音女" or "Nanami · 女"
+                    clean = short_name.split("-")[-1].replace("MultilingualNeural", "").replace("Neural", "")
+                    region = locale.split("-")[-1]
+                    voices.append({"id": short_name, "label": f"{clean} ({region} · {gender})"})
+                    if len(voices) >= 25:
+                        break
+        except Exception:
+            pass
+    else:
+        conn = await get_db()
+        try:
+            vcur = await conn.execute(
+                "SELECT name, voice_ref FROM cloned_voices ORDER BY created_at DESC"
+            )
+            for row in await vcur.fetchall():
+                voices.append({"id": row["voice_ref"], "label": f"克隆 · {row['name']}"})
+        finally:
+            await conn.close()
+
+        if provider == "mimo":
+            for v in ("mimo_default", "Mia", "Chloe", "Milo", "Dean", "冰糖", "茉莉"):
+                voices.append({"id": v, "label": v})
+        else:
+            for v in ("alloy", "echo", "fable", "onyx", "nova", "shimmer"):
+                voices.append({"id": v, "label": v})
+
+    return {"provider": provider, "voices": voices}

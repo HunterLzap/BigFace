@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import AsyncIterator
 
-import httpx
-
+from ..http_client import get_http_client
 from .base import LLMChunk, LLMProvider, TokenUsage
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 def parse_usage(raw_usage: dict | None) -> TokenUsage:
@@ -58,32 +60,45 @@ class OpenAICompatibleLLM(LLMProvider):
             "stream_options": {"include_usage": True},
         }
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                if resp.status_code >= 400:
-                    text = await resp.aread()
-                    raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {text.decode('utf-8', 'ignore')[:200]}")
+        client = get_http_client()
+        in_think = False
+        async with client.stream("POST", url, headers=headers, json=payload, timeout=self.timeout) as resp:
+            if resp.status_code >= 400:
+                text = await resp.aread()
+                raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {text.decode('utf-8', 'ignore')[:200]}")
 
-                async for line in resp.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        chunk_json = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk_json = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
 
-                    usage = parse_usage(chunk_json.get("usage")) if chunk_json.get("usage") else None
-                    delta_text = ""
-                    choices = chunk_json.get("choices") or []
-                    if choices:
-                        delta = choices[0].get("delta") or {}
-                        delta_text = delta.get("content") or ""
+                usage = parse_usage(chunk_json.get("usage")) if chunk_json.get("usage") else None
+                delta_text = ""
+                choices = chunk_json.get("choices") or []
+                if choices:
+                    delta = choices[0].get("delta") or {}
+                    delta_text = delta.get("content") or ""
 
-                    if delta_text or usage:
-                        yield LLMChunk(delta=delta_text, usage=usage)
+                # Strip inline <think>...</think> reasoning tags so TTS never speaks internal thoughts
+                if delta_text:
+                    if "<think>" in delta_text:
+                        in_think = True
+                        delta_text = delta_text.split("<think>", 1)[0]
+                    if in_think:
+                        if "</think>" in delta_text:
+                            in_think = False
+                            delta_text = delta_text.split("</think>", 1)[1]
+                        else:
+                            delta_text = ""
+
+                if delta_text or usage:
+                    yield LLMChunk(delta=delta_text, usage=usage)
 
     async def complete(
         self,
@@ -110,11 +125,12 @@ class OpenAICompatibleLLM(LLMProvider):
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {resp.text[:200]}")
-            body = resp.json()
-            content = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-            usage = parse_usage(body.get("usage"))
-            return content.strip(), usage
+        client = get_http_client()
+        resp = await client.post(url, headers=headers, json=payload, timeout=self.timeout)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {resp.text[:200]}")
+        body = resp.json()
+        content = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        content = _THINK_BLOCK_RE.sub("", content).strip()
+        usage = parse_usage(body.get("usage"))
+        return content, usage

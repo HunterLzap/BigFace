@@ -149,6 +149,11 @@ export interface ReplyHint {
   zh: string
 }
 
+export interface VoiceOption {
+  id: string
+  label: string
+}
+
 const CODE_STORAGE_KEY = 'bigface_access_code'
 
 export function getSavedAccessCode(): string {
@@ -199,6 +204,10 @@ export const api = {
       body: JSON.stringify({ code }),
     }),
   getHome: (language: string) => request<HomeData>(`/api/home?language=${encodeURIComponent(language)}`),
+  listVoices: (language: string) =>
+    request<{ provider: string; voices: VoiceOption[] }>(
+      `/api/voices?language=${encodeURIComponent(language)}`,
+    ),
   createScenario: (payload: { title: string; language: string; level: number }) =>
     request<ScenarioItem>('/api/scenarios', {
       method: 'POST',
@@ -234,11 +243,12 @@ export const api = {
     request<{ questions: DrillQuestion[] }>(
       `/api/drills?language=${encodeURIComponent(language)}&level=${level}`,
     ),
-  fetchDrillAudio: async (questionId: string, level: number): Promise<ArrayBuffer> => {
+  fetchDrillAudio: async (questionId: string, level: number, voice = ''): Promise<ArrayBuffer> => {
     const headers = new Headers()
     const code = getSavedAccessCode()
     if (code) headers.set('X-Access-Code', code)
-    const res = await fetch(resolveAppUrl(`/api/drills/${encodeURIComponent(questionId)}/audio?level=${level}`), {
+    const vq = voice ? `&voice=${encodeURIComponent(voice)}` : ''
+    const res = await fetch(resolveAppUrl(`/api/drills/${encodeURIComponent(questionId)}/audio?level=${level}${vq}`), {
       headers,
       credentials: 'same-origin',
     })

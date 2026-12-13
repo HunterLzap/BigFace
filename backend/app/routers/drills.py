@@ -32,7 +32,7 @@ async def list_drills(language: str = "en", level: int = 1) -> dict:
 
 
 @router.get("/{question_id}/audio")
-async def get_drill_audio(question_id: str, level: int = 1):
+async def get_drill_audio(question_id: str, level: int = 1, voice: str = ""):
     q = DRILL_BY_ID.get(question_id)
     if not q:
         raise HTTPException(status_code=404, detail="题目不存在")
@@ -43,7 +43,7 @@ async def get_drill_audio(question_id: str, level: int = 1):
             opening_text=q.prompt,
             language=q.language,
             level=max(1, min(6, level)),
-            voice_override=cfg.tts_voice,
+            voice_override=voice.strip() or cfg.tts_voice,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"语音生成失败: {exc}")

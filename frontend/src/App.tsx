@@ -210,6 +210,7 @@ function LearnerApp() {
           level={selectedLevel}
           audioPlayer={audioPlayerRef.current}
           autoSubtitle={prefs.autoSubtitle}
+          voiceOverride={prefs.voiceOverride}
           onFinish={() => {
             setScreen({ name: 'home' })
             loadHome(language).catch(() => {})
@@ -222,6 +223,7 @@ function LearnerApp() {
           session={screen.session}
           audioPlayer={audioPlayerRef.current}
           autoSubtitle={prefs.autoSubtitle}
+          voiceOverride={prefs.voiceOverride}
           onCallEnded={(sessionId) => setScreen({ name: 'review', sessionId })}
         />
       )}
@@ -262,6 +264,7 @@ function LearnerApp() {
 
       <SettingsDrawer
         open={settingsOpen}
+        language={language}
         prefs={prefs}
         onChange={setPrefs}
         onClose={() => setSettingsOpen(false)}

@@ -10,13 +10,17 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import PROJECT_ROOT
 from .db import init_db
+from .http_client import close_http_client
 from .routers import admin, auth, call_ws, drills, home, sessions
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-    yield
+    try:
+        yield
+    finally:
+        await close_http_client()
 
 
 app = FastAPI(title="BigFace Oral Tutor", version="0.1.0", lifespan=lifespan)

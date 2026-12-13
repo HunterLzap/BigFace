@@ -13,6 +13,7 @@ export type ServerEvent =
 export class CallSocketClient {
   private ws: WebSocket | null = null
   private sessionId: string
+  private voiceOverride: string
   private closedManually = false
   private reconnectTimer: number | null = null
   private onEvent: (ev: ServerEvent) => void
@@ -24,8 +25,10 @@ export class CallSocketClient {
     onEvent: (ev: ServerEvent) => void,
     onAudio: (buf: ArrayBuffer) => void,
     onConnectionChange?: (connected: boolean) => void,
+    voiceOverride = '',
   ) {
     this.sessionId = sessionId
+    this.voiceOverride = voiceOverride
     this.onEvent = onEvent
     this.onAudio = onAudio
     this.onConnectionChange = onConnectionChange
@@ -34,7 +37,10 @@ export class CallSocketClient {
   public connect(): void {
     this.closedManually = false
     const code = getSavedAccessCode()
-    const query = code ? `?code=${encodeURIComponent(code)}` : ''
+    const params = new URLSearchParams()
+    if (code) params.set('code', code)
+    if (this.voiceOverride) params.set('voice', this.voiceOverride)
+    const query = params.toString() ? `?${params.toString()}` : ''
     const wsUrl = new URL(resolveAppUrl(`/ws/call/${this.sessionId}${query}`))
     wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
     const url = wsUrl.toString()
