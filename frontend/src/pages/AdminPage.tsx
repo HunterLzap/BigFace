@@ -1,15 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronUp, Trash2, Upload } from 'lucide-react'
+import {
+  Activity,
+  AudioLines,
+  Check,
+  ChevronDown,
+  Cpu,
+  Mic,
+  Play,
+  RefreshCw,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react'
 
 interface AdminConfig {
   llm_base_url: string
   llm_api_key_masked: string
   llm_has_key: boolean
   llm_model: string
-  review_llm_base_url: string
-  review_llm_api_key_masked: string
-  review_llm_has_key: boolean
-  review_llm_model: string
   asr_base_url: string
   asr_api_key_masked: string
   asr_has_key: boolean
@@ -38,19 +46,27 @@ interface ClonedVoice {
   created_at: string
 }
 
+interface DetectedVoice {
+  id: string
+  label: string
+  locale: string
+}
+
 interface AdminData {
   config: AdminConfig
   usage: AdminUsage
   voices: ClonedVoice[]
 }
 
+type NavSection = 'overview' | 'llm' | 'asr' | 'tts' | 'voices'
+
 function adminApiUrl(path: string): string {
   const base = window.location.pathname.replace(/\/admin\/?$/, '')
   return `${base}${path}`
 }
 
-const TTS_TABS = [
-  { value: 'edge', label: '内置语音' },
+const TTS_PROTOCOLS = [
+  { value: 'edge', label: 'Edge' },
   { value: 'mimo', label: 'Chat Audio' },
   { value: 'openai', label: 'Speech' },
 ] as const
@@ -61,16 +77,28 @@ export function AdminPage() {
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
 
+  const [section, setSection] = useState<NavSection>('overview')
+  const [modelsOpen, setModelsOpen] = useState(true)
+
   const [data, setData] = useState<AdminData | null>(null)
   const [form, setForm] = useState<Record<string, string>>({})
-  const [showReviewOverride, setShowReviewOverride] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [savedNotice, setSavedNotice] = useState(false)
+
+  // Per-model test status
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Voice auto-detection & picker
+  const [detectedVoices, setDetectedVoices] = useState<DetectedVoice[]>([])
+  const [detectingVoices, setDetectingVoices] = useState(false)
+  const [voiceFilter, setVoiceFilter] = useState('')
+
+  // Cloned voice upload
   const [voiceName, setVoiceName] = useState('')
   const [uploadingVoice, setUploadingVoice] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [error, setError] = useState('')
-
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const audioPreviewRef = useRef<HTMLAudioElement | null>(null)
 
   const applyData = (res: AdminData) => {
     setData(res)
@@ -78,9 +106,6 @@ export function AdminPage() {
       llm_base_url: res.config.llm_base_url || '',
       llm_api_key: '',
       llm_model: res.config.llm_model || '',
-      review_llm_base_url: res.config.review_llm_base_url || '',
-      review_llm_api_key: '',
-      review_llm_model: res.config.review_llm_model || '',
       asr_base_url: res.config.asr_base_url || '',
       asr_api_key: '',
       asr_model: res.config.asr_model || '',
@@ -90,9 +115,6 @@ export function AdminPage() {
       tts_model: res.config.tts_model || '',
       tts_voice: res.config.tts_voice || '',
     })
-    if (res.config.review_llm_model || res.config.review_llm_base_url || res.config.review_llm_has_key) {
-      setShowReviewOverride(true)
-    }
   }
 
   const loadSettings = async () => {
@@ -114,6 +136,43 @@ export function AdminPage() {
       .catch(() => setAuthChecked(true))
   }, [])
 
+  const switchSection = (next: NavSection) => {
+    setSection(next)
+    setTestResult(null)
+    setSavedNotice(false)
+  }
+
+  const detectVoices = async (overrideProvider?: string) => {
+    const provider = overrideProvider || form.tts_provider || 'edge'
+    setDetectingVoices(true)
+    try {
+      const res = await fetch(adminApiUrl('/api/admin/tts/voices'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          provider,
+          base_url: form.tts_base_url || '',
+          api_key: form.tts_api_key || '',
+        }),
+      })
+      if (res.ok) {
+        const body = (await res.json()) as { voices: DetectedVoice[] }
+        setDetectedVoices(body.voices)
+      }
+    } finally {
+      setDetectingVoices(false)
+    }
+  }
+
+  // Auto-detect voices whenever entering TTS tab or switching TTS protocol
+  useEffect(() => {
+    if (authenticated && section === 'tts') {
+      detectVoices(form.tts_provider || 'edge')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated, section, form.tts_provider])
+
   const handleLogin = async () => {
     setAuthError('')
     const res = await fetch(adminApiUrl('/api/admin/auth/verify'), {
@@ -130,31 +189,127 @@ export function AdminPage() {
     await loadSettings().catch(() => {})
   }
 
-  const handleSave = async () => {
+  const handleSave = async (fields: string[]) => {
     setSaving(true)
-    setError('')
+    setTestResult(null)
+    const payload: Record<string, string> = {}
+    for (const k of fields) {
+      if (form[k] !== undefined) payload[k] = form[k]
+    }
     try {
       const res = await fetch(adminApiUrl('/api/admin/settings'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       })
       if (!res.ok) throw new Error('保存失败')
       applyData(await res.json())
-      setSaved(true)
-      window.setTimeout(() => setSaved(false), 1800)
+      setSavedNotice(true)
+      window.setTimeout(() => setSavedNotice(false), 1800)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : '保存失败' })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleTestLLM = async () => {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await fetch(adminApiUrl('/api/admin/test/llm'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          base_url: form.llm_base_url || '',
+          api_key: form.llm_api_key || '',
+          model: form.llm_model || '',
+        }),
+      })
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.detail || '测试失败')
+      setTestResult({ ok: true, text: `正常 · ${body.latency_ms}ms · ${body.reply}` })
+    } catch (err) {
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : '测试失败' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleTestASR = async () => {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await fetch(adminApiUrl('/api/admin/test/asr'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          base_url: form.asr_base_url || '',
+          api_key: form.asr_api_key || '',
+          model: form.asr_model || '',
+        }),
+      })
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.detail || '测试失败')
+      setTestResult({ ok: true, text: `正常 · ${body.latency_ms}ms · "${body.transcript}"` })
+    } catch (err) {
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : '测试失败' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleTestTTS = async () => {
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const t0 = performance.now()
+      const res = await fetch(adminApiUrl('/api/admin/test/tts'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          provider: form.tts_provider || 'edge',
+          base_url: form.tts_base_url || '',
+          api_key: form.tts_api_key || '',
+          model: form.tts_model || '',
+          voice: form.tts_voice || '',
+        }),
+      })
+      if (!res.ok) {
+        let msg = '测试失败'
+        try {
+          const errBody = await res.json()
+          if (errBody.detail) msg = errBody.detail
+        } catch {
+          // ignore
+        }
+        throw new Error(msg)
+      }
+      const blob = await res.blob()
+      const ms = Math.round(performance.now() - t0)
+      const url = URL.createObjectURL(blob)
+      if (audioPreviewRef.current) {
+        audioPreviewRef.current.pause()
+      }
+      const audio = new Audio(url)
+      audioPreviewRef.current = audio
+      audio.play().catch(() => {})
+      setTestResult({ ok: true, text: `试听播放中 · ${ms}ms` })
+    } catch (err) {
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : '测试失败' })
+    } finally {
+      setTesting(false)
     }
   }
 
   const handleUploadVoice = async (file: File) => {
     const label = voiceName.trim() || file.name.replace(/\.[^.]+$/, '')
     setUploadingVoice(true)
-    setError('')
+    setTestResult(null)
     try {
       const fd = new FormData()
       fd.append('name', label)
@@ -165,14 +320,10 @@ export function AdminPage() {
         body: fd,
       })
       if (!res.ok) throw new Error('上传失败')
-      const updated = (await res.json()) as AdminData
-      applyData(updated)
+      applyData(await res.json())
       setVoiceName('')
-      if (updated.voices[0]) {
-        setForm((prev) => ({ ...prev, tts_voice: updated.voices[0].voice_ref }))
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '上传失败')
+      setTestResult({ ok: false, text: err instanceof Error ? err.message : '上传失败' })
     } finally {
       setUploadingVoice(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
@@ -196,7 +347,7 @@ export function AdminPage() {
   if (!authenticated) {
     return (
       <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-8">
-        <h1 className="text-2xl font-extrabold text-[#1F2937]">云端控制台</h1>
+        <h1 className="text-2xl font-extrabold text-[#1F2937]">BigFace Console</h1>
         <input
           type="password"
           value={password}
@@ -220,269 +371,559 @@ export function AdminPage() {
   }
 
   const inputClass =
-    'w-full rounded-2xl bg-[#FAFAF8] px-4 py-3 text-sm text-[#1F2937] outline-none focus:ring-2 focus:ring-[#58CC02]/40'
+    'w-full rounded-2xl bg-[#FAFAF8] px-4 py-3 text-sm text-[#1F2937] outline-none border border-[#ECEEE9] focus:border-[#58CC02] focus:bg-white transition-colors'
+
+  const filteredVoices = detectedVoices.filter((v) => {
+    if (!voiceFilter.trim()) return true
+    const q = voiceFilter.toLowerCase()
+    return v.label.toLowerCase().includes(q) || v.id.toLowerCase().includes(q)
+  })
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-lg flex-col px-6 safe-top safe-bottom">
-      <header className="pt-4 pb-6 text-center">
-        <h1 className="text-lg font-extrabold text-[#1F2937]">BigFace 云端控制台</h1>
-      </header>
-
-      {/* Single clean metrics bar */}
-      {data && (
-        <div className="mb-7 flex items-center justify-around rounded-3xl bg-white px-4 py-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-          <div className="text-center">
-            <div className="text-lg font-extrabold text-[#1F2937]">
-              {data.usage.total_tokens.toLocaleString()}
-            </div>
-            <div className="mt-0.5 text-xs text-[#9CA3AF]">Token</div>
-          </div>
-          <div className="h-7 w-px bg-[#ECEEE9]" />
-          <div className="text-center">
-            <div className="text-lg font-extrabold text-[#58CC02]">
-              {data.usage.cache_hit_rate}%
-            </div>
-            <div className="mt-0.5 text-xs text-[#9CA3AF]">缓存命中</div>
-          </div>
-          <div className="h-7 w-px bg-[#ECEEE9]" />
-          <div className="text-center">
-            <div className="text-lg font-extrabold text-[#1F2937]">
-              {data.usage.sessions_count}
-            </div>
-            <div className="mt-0.5 text-xs text-[#9CA3AF]">通话</div>
-          </div>
+    <div className="flex min-h-screen w-full bg-[#FAFAF8] text-[#1F2937]">
+      {/* Classic Left Sidebar */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-[#ECEEE9] bg-white px-4 py-6">
+        <div className="px-3 pb-6">
+          <div className="text-lg font-extrabold tracking-tight text-[#1F2937]">BigFace</div>
         </div>
-      )}
 
-      <main className="flex-1 space-y-5 pb-8">
-        {/* LLM */}
-        <section className="rounded-3xl bg-white p-5 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-          <div className="text-sm font-bold text-[#1F2937]">文本模型</div>
-          <input
-            value={form.llm_base_url || ''}
-            onChange={(e) => setForm({ ...form, llm_base_url: e.target.value })}
-            placeholder="接口地址"
-            className={inputClass}
-          />
-          <input
-            value={form.llm_model || ''}
-            onChange={(e) => setForm({ ...form, llm_model: e.target.value })}
-            placeholder="模型"
-            className={inputClass}
-          />
-          <input
-            type="password"
-            value={form.llm_api_key || ''}
-            onChange={(e) => setForm({ ...form, llm_api_key: e.target.value })}
-            placeholder={data?.config.llm_has_key ? data.config.llm_api_key_masked : 'API Key'}
-            className={inputClass}
-          />
-
+        <nav className="flex-1 space-y-1 text-sm font-semibold">
           <button
             type="button"
-            onClick={() => setShowReviewOverride((v) => !v)}
-            className="flex w-full items-center justify-between pt-2 text-xs font-semibold text-[#6B7280]"
+            onClick={() => switchSection('overview')}
+            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+              section === 'overview'
+                ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+            }`}
           >
-            <span>独立复盘模型</span>
-            {showReviewOverride ? (
-              <ChevronUp className="h-4 w-4 text-[#9CA3AF]" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-[#9CA3AF]" />
-            )}
+            <Activity className="h-4 w-4" />
+            <span>概览</span>
           </button>
 
-          {showReviewOverride && (
-            <div className="space-y-3 pt-1">
-              <input
-                value={form.review_llm_base_url || ''}
-                onChange={(e) => setForm({ ...form, review_llm_base_url: e.target.value })}
-                placeholder="接口地址"
-                className={inputClass}
+          {/* Models Group with Submenu */}
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => setModelsOpen((v) => !v)}
+              className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-bold text-[#9CA3AF] hover:text-[#4B5563]"
+            >
+              <span>模型</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${modelsOpen ? '' : '-rotate-90'}`}
               />
-              <input
-                value={form.review_llm_model || ''}
-                onChange={(e) => setForm({ ...form, review_llm_model: e.target.value })}
-                placeholder="模型"
-                className={inputClass}
-              />
-              <input
-                type="password"
-                value={form.review_llm_api_key || ''}
-                onChange={(e) => setForm({ ...form, review_llm_api_key: e.target.value })}
-                placeholder={
-                  data?.config.review_llm_has_key ? data.config.review_llm_api_key_masked : 'API Key'
-                }
-                className={inputClass}
-              />
-            </div>
-          )}
-        </section>
+            </button>
 
-        {/* ASR */}
-        <section className="rounded-3xl bg-white p-5 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-          <div className="text-sm font-bold text-[#1F2937]">语音识别</div>
-          <input
-            value={form.asr_base_url || ''}
-            onChange={(e) => setForm({ ...form, asr_base_url: e.target.value })}
-            placeholder="接口地址"
-            className={inputClass}
-          />
-          <input
-            value={form.asr_model || ''}
-            onChange={(e) => setForm({ ...form, asr_model: e.target.value })}
-            placeholder="模型"
-            className={inputClass}
-          />
-          <input
-            type="password"
-            value={form.asr_api_key || ''}
-            onChange={(e) => setForm({ ...form, asr_api_key: e.target.value })}
-            placeholder={data?.config.asr_has_key ? data.config.asr_api_key_masked : 'API Key'}
-            className={inputClass}
-          />
-        </section>
-
-        {/* TTS + Cloned Voices */}
-        <section className="rounded-3xl bg-white p-5 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-bold text-[#1F2937]">语音合成</span>
-            <div className="inline-flex rounded-full bg-[#ECEEE9] p-1">
-              {TTS_TABS.map((t) => {
-                const active = (form.tts_provider || 'edge') === t.value
-                return (
-                  <button
-                    key={t.value}
-                    type="button"
-                    onClick={() => setForm({ ...form, tts_provider: t.value })}
-                    className={`rounded-full px-3 py-1 text-xs font-bold transition-all ${
-                      active ? 'bg-white text-[#1F2937] shadow-xs' : 'text-[#6B7280]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-
-          {(form.tts_provider || 'edge') !== 'edge' && (
-            <>
-              <input
-                value={form.tts_base_url || ''}
-                onChange={(e) => setForm({ ...form, tts_base_url: e.target.value })}
-                placeholder="接口地址"
-                className={inputClass}
-              />
-              <input
-                value={form.tts_model || ''}
-                onChange={(e) => setForm({ ...form, tts_model: e.target.value })}
-                placeholder="模型"
-                className={inputClass}
-              />
-              <input
-                type="password"
-                value={form.tts_api_key || ''}
-                onChange={(e) => setForm({ ...form, tts_api_key: e.target.value })}
-                placeholder={data?.config.tts_has_key ? data.config.tts_api_key_masked : 'API Key'}
-                className={inputClass}
-              />
-            </>
-          )}
-
-          <input
-            value={form.tts_voice || ''}
-            onChange={(e) => setForm({ ...form, tts_voice: e.target.value })}
-            placeholder="音色"
-            className={inputClass}
-          />
-
-          {/* Cloned voice upload & selection (when using external TTS) */}
-          {(form.tts_provider || 'edge') !== 'edge' && (
-            <div className="pt-2 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <input
-                  value={voiceName}
-                  onChange={(e) => setVoiceName(e.target.value)}
-                  placeholder="克隆音色名称"
-                  className="flex-1 rounded-2xl bg-[#FAFAF8] px-3.5 py-2.5 text-xs text-[#1F2937] outline-none"
-                />
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) handleUploadVoice(f)
-                  }}
-                />
+            {modelsOpen && (
+              <div className="mt-1 space-y-1 pl-2">
                 <button
                   type="button"
-                  disabled={uploadingVoice}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-2xl bg-[#1F2937] px-3.5 py-2.5 text-xs font-bold text-white active:scale-95 disabled:opacity-50"
+                  onClick={() => switchSection('llm')}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    section === 'llm'
+                      ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                      : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+                  }`}
                 >
-                  <Upload className="h-3.5 w-3.5" />
-                  {uploadingVoice ? '上传中' : '上传参考音'}
+                  <Cpu className="h-4 w-4" />
+                  <span>LLM</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchSection('asr')}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    section === 'asr'
+                      ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                      : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+                  }`}
+                >
+                  <Mic className="h-4 w-4" />
+                  <span>ASR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchSection('tts')}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    section === 'tts'
+                      ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                      : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+                  }`}
+                >
+                  <Volume2 className="h-4 w-4" />
+                  <span>TTS</span>
                 </button>
               </div>
+            )}
+          </div>
 
-              {data && data.voices.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {data.voices.map((v) => {
-                    const active = form.tts_voice === v.voice_ref
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => switchSection('voices')}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                section === 'voices'
+                  ? 'bg-[#58CC02]/12 text-[#3F9700]'
+                  : 'text-[#4B5563] hover:bg-[#FAFAF8]'
+              }`}
+            >
+              <AudioLines className="h-4 w-4" />
+              <span>音色库</span>
+            </button>
+          </div>
+        </nav>
+      </aside>
+
+      {/* Main Content Workspace */}
+      <main className="flex-1 overflow-y-auto px-10 py-9">
+        <div className="mx-auto max-w-2xl">
+          {section === 'overview' && data && (
+            <div className="space-y-6">
+              <h2 className="text-xl font-extrabold text-[#1F2937]">概览</h2>
+
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <div className="rounded-3xl bg-white p-5 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                  <div className="text-xs font-semibold text-[#9CA3AF]">累计 Token</div>
+                  <div className="mt-2 text-2xl font-extrabold text-[#1F2937]">
+                    {data.usage.total_tokens.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-3xl bg-white p-5 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                  <div className="text-xs font-semibold text-[#9CA3AF]">缓存命中率</div>
+                  <div className="mt-2 text-2xl font-extrabold text-[#58CC02]">
+                    {data.usage.cache_hit_rate}%
+                  </div>
+                </div>
+                <div className="rounded-3xl bg-white p-5 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                  <div className="text-xs font-semibold text-[#9CA3AF]">缓存 Token</div>
+                  <div className="mt-2 text-2xl font-extrabold text-[#1F2937]">
+                    {data.usage.cached_tokens.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-3xl bg-white p-5 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                  <div className="text-xs font-semibold text-[#9CA3AF]">通话 / 句数</div>
+                  <div className="mt-2 text-2xl font-extrabold text-[#1F2937]">
+                    {data.usage.sessions_count} / {data.usage.user_turns_count}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-3xl bg-white p-6 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <div className="text-sm font-bold text-[#1F2937] mb-4">当前生效模型</div>
+                <div className="divide-y divide-[#F3F4F6] text-sm">
+                  <div className="flex items-center justify-between py-3">
+                    <span className="font-semibold text-[#6B7280]">LLM</span>
+                    <span className="font-bold text-[#1F2937]">
+                      {data.config.llm_model || '-'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-3">
+                    <span className="font-semibold text-[#6B7280]">ASR</span>
+                    <span className="font-bold text-[#1F2937]">
+                      {data.config.asr_model || '-'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-3">
+                    <span className="font-semibold text-[#6B7280]">TTS</span>
+                    <span className="font-bold text-[#1F2937]">
+                      {data.config.tts_provider} {data.config.tts_voice ? `· ${data.config.tts_voice}` : ''}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'llm' && (
+            <div className="space-y-6">
+              <h2 className="text-xl font-extrabold text-[#1F2937]">LLM</h2>
+
+              <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">Base URL</label>
+                  <input
+                    value={form.llm_base_url || ''}
+                    onChange={(e) => setForm({ ...form, llm_base_url: e.target.value })}
+                    placeholder="https://api.deepseek.com/v1"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">Model</label>
+                  <input
+                    value={form.llm_model || ''}
+                    onChange={(e) => setForm({ ...form, llm_model: e.target.value })}
+                    placeholder="deepseek-chat"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">API Key</label>
+                  <input
+                    type="password"
+                    value={form.llm_api_key || ''}
+                    onChange={(e) => setForm({ ...form, llm_api_key: e.target.value })}
+                    placeholder={data?.config.llm_has_key ? data.config.llm_api_key_masked : 'sk-...'}
+                    className={inputClass}
+                  />
+                </div>
+
+                {testResult && (
+                  <div
+                    className={`rounded-2xl px-4 py-3 text-xs font-semibold ${
+                      testResult.ok ? 'bg-[#58CC02]/12 text-[#3F9700]' : 'bg-red-50 text-red-600'
+                    }`}
+                  >
+                    {testResult.text}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave(['llm_base_url', 'llm_model', 'llm_api_key'])}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#58CC02] px-6 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-60"
+                  >
+                    {savedNotice ? (
+                      <>
+                        <Check className="h-4 w-4" />
+                        已保存
+                      </>
+                    ) : (
+                      '保存'
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={testing}
+                    onClick={handleTestLLM}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#FAFAF8] border border-[#E5E7EB] px-5 py-3 text-sm font-bold text-[#1F2937] hover:bg-[#F3F4F6] disabled:opacity-60"
+                  >
+                    <Play className="h-4 w-4" />
+                    {testing ? '测试中...' : '测试 LLM'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'asr' && (
+            <div className="space-y-6">
+              <h2 className="text-xl font-extrabold text-[#1F2937]">ASR</h2>
+
+              <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">Base URL</label>
+                  <input
+                    value={form.asr_base_url || ''}
+                    onChange={(e) => setForm({ ...form, asr_base_url: e.target.value })}
+                    placeholder="https://api.siliconflow.cn/v1"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">Model</label>
+                  <input
+                    value={form.asr_model || ''}
+                    onChange={(e) => setForm({ ...form, asr_model: e.target.value })}
+                    placeholder="FunAudioLLM/SenseVoiceSmall"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">API Key</label>
+                  <input
+                    type="password"
+                    value={form.asr_api_key || ''}
+                    onChange={(e) => setForm({ ...form, asr_api_key: e.target.value })}
+                    placeholder={data?.config.asr_has_key ? data.config.asr_api_key_masked : 'sk-...'}
+                    className={inputClass}
+                  />
+                </div>
+
+                {testResult && (
+                  <div
+                    className={`rounded-2xl px-4 py-3 text-xs font-semibold ${
+                      testResult.ok ? 'bg-[#58CC02]/12 text-[#3F9700]' : 'bg-red-50 text-red-600'
+                    }`}
+                  >
+                    {testResult.text}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave(['asr_base_url', 'asr_model', 'asr_api_key'])}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#58CC02] px-6 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-60"
+                  >
+                    {savedNotice ? (
+                      <>
+                        <Check className="h-4 w-4" />
+                        已保存
+                      </>
+                    ) : (
+                      '保存'
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={testing}
+                    onClick={handleTestASR}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#FAFAF8] border border-[#E5E7EB] px-5 py-3 text-sm font-bold text-[#1F2937] hover:bg-[#F3F4F6] disabled:opacity-60"
+                  >
+                    <Play className="h-4 w-4" />
+                    {testing ? '测试中...' : '测试 ASR'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'tts' && (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-extrabold text-[#1F2937]">TTS</h2>
+                <div className="inline-flex rounded-full bg-[#ECEEE9] p-1">
+                  {TTS_PROTOCOLS.map((p) => {
+                    const active = (form.tts_provider || 'edge') === p.value
                     return (
-                      <div
-                        key={v.id}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${
-                          active ? 'bg-[#58CC02] text-white' : 'bg-[#FAFAF8] text-[#4B5563]'
+                      <button
+                        key={p.value}
+                        type="button"
+                        onClick={() => setForm({ ...form, tts_provider: p.value })}
+                        className={`rounded-full px-4 py-1.5 text-xs font-bold transition-all ${
+                          active ? 'bg-white text-[#1F2937] shadow-xs' : 'text-[#6B7280]'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setForm({ ...form, tts_voice: v.voice_ref })}
-                        >
-                          {v.name}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="删除音色"
-                          onClick={() => handleDeleteVoice(v.id)}
-                          className="opacity-70 hover:opacity-100"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
+                        {p.label}
+                      </button>
                     )
                   })}
                 </div>
-              )}
+              </div>
+
+              <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                {(form.tts_provider || 'edge') !== 'edge' && (
+                  <>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">Base URL</label>
+                      <input
+                        value={form.tts_base_url || ''}
+                        onChange={(e) => setForm({ ...form, tts_base_url: e.target.value })}
+                        placeholder="https://..."
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">Model</label>
+                      <input
+                        value={form.tts_model || ''}
+                        onChange={(e) => setForm({ ...form, tts_model: e.target.value })}
+                        placeholder="model-id"
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">API Key</label>
+                      <input
+                        type="password"
+                        value={form.tts_api_key || ''}
+                        onChange={(e) => setForm({ ...form, tts_api_key: e.target.value })}
+                        placeholder={data?.config.tts_has_key ? data.config.tts_api_key_masked : 'sk-...'}
+                        className={inputClass}
+                      />
+                    </div>
+                  </>
+                )}
+
+                {/* Voice auto-detect & clickable picker */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#6B7280]">音色</label>
+                    <button
+                      type="button"
+                      disabled={detectingVoices}
+                      onClick={() => detectVoices()}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#58CC02] hover:opacity-80 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${detectingVoices ? 'animate-spin' : ''}`} />
+                      {detectingVoices ? '检测中...' : '刷新音色'}
+                    </button>
+                  </div>
+
+                  <input
+                    value={form.tts_voice || ''}
+                    onChange={(e) => setForm({ ...form, tts_voice: e.target.value })}
+                    placeholder="从下方点选或输入音色 ID"
+                    className={inputClass}
+                  />
+
+                  {detectedVoices.length > 0 && (
+                    <div className="mt-3 rounded-2xl border border-[#ECEEE9] bg-[#FAFAF8] p-3">
+                      <input
+                        value={voiceFilter}
+                        onChange={(e) => setVoiceFilter(e.target.value)}
+                        placeholder="筛选音色 (如 en-US / ja-JP / 克隆)"
+                        className="mb-2.5 w-full rounded-xl bg-white px-3 py-2 text-xs outline-none border border-[#ECEEE9]"
+                      />
+                      <div className="flex max-h-44 flex-wrap gap-1.5 overflow-y-auto">
+                        {filteredVoices.slice(0, 60).map((v) => {
+                          const active = form.tts_voice === v.id
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => setForm({ ...form, tts_voice: v.id })}
+                              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                active
+                                  ? 'bg-[#58CC02] text-white'
+                                  : 'bg-white text-[#4B5563] hover:bg-[#ECEEE9]'
+                              }`}
+                            >
+                              {v.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {testResult && (
+                  <div
+                    className={`rounded-2xl px-4 py-3 text-xs font-semibold ${
+                      testResult.ok ? 'bg-[#58CC02]/12 text-[#3F9700]' : 'bg-red-50 text-red-600'
+                    }`}
+                  >
+                    {testResult.text}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() =>
+                      handleSave([
+                        'tts_provider',
+                        'tts_base_url',
+                        'tts_model',
+                        'tts_api_key',
+                        'tts_voice',
+                      ])
+                    }
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#58CC02] px-6 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-60"
+                  >
+                    {savedNotice ? (
+                      <>
+                        <Check className="h-4 w-4" />
+                        已保存
+                      </>
+                    ) : (
+                      '保存'
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={testing}
+                    onClick={handleTestTTS}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#FAFAF8] border border-[#E5E7EB] px-5 py-3 text-sm font-bold text-[#1F2937] hover:bg-[#F3F4F6] disabled:opacity-60"
+                  >
+                    <Play className="h-4 w-4" />
+                    {testing ? '合成中...' : '测试 TTS'}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
-        </section>
 
-        {error && <p className="text-center text-xs text-red-500">{error}</p>}
-      </main>
+          {section === 'voices' && (
+            <div className="space-y-6">
+              <h2 className="text-xl font-extrabold text-[#1F2937]">音色库</h2>
 
-      <footer className="pb-4">
-        <button
-          type="button"
-          disabled={saving}
-          onClick={handleSave}
-          className="flex w-full items-center justify-center gap-2 rounded-3xl bg-[#58CC02] py-4 text-base font-extrabold text-white shadow-[0_5px_0_#46A302] active:translate-y-0.5 active:shadow-[0_2px_0_#46A302] disabled:opacity-60"
-        >
-          {saved ? (
-            <>
-              <Check className="h-5 w-5" />
-              已生效
-            </>
-          ) : saving ? (
-            '保存中...'
-          ) : (
-            '保存'
+              <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <div className="flex items-center gap-3">
+                  <input
+                    value={voiceName}
+                    onChange={(e) => setVoiceName(e.target.value)}
+                    placeholder="音色名称"
+                    className={inputClass}
+                  />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) handleUploadVoice(f)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingVoice}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-[#58CC02] px-5 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-60"
+                  >
+                    <Upload className="h-4 w-4" />
+                    {uploadingVoice ? '上传中...' : '上传参考音'}
+                  </button>
+                </div>
+
+                {testResult && (
+                  <div className="rounded-2xl bg-red-50 px-4 py-3 text-xs font-semibold text-red-600">
+                    {testResult.text}
+                  </div>
+                )}
+
+                <div className="divide-y divide-[#F3F4F6] pt-2">
+                  {!data || data.voices.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-[#9CA3AF]">暂无克隆音色</div>
+                  ) : (
+                    data.voices.map((v) => {
+                      const isCurrent = data.config.tts_voice === v.voice_ref
+                      return (
+                        <div key={v.id} className="flex items-center justify-between py-3.5">
+                          <div>
+                            <div className="text-sm font-bold text-[#1F2937]">{v.name}</div>
+                            <div className="text-xs text-[#9CA3AF]">{v.created_at}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForm((prev) => ({ ...prev, tts_voice: v.voice_ref }))
+                                handleSave(['tts_voice'])
+                              }}
+                              className={`rounded-xl px-3.5 py-1.5 text-xs font-bold ${
+                                isCurrent
+                                  ? 'bg-[#58CC02]/15 text-[#3F9700]'
+                                  : 'bg-[#FAFAF8] text-[#4B5563] hover:bg-[#ECEEE9]'
+                              }`}
+                            >
+                              {isCurrent ? '当前使用' : '设为默认'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="删除"
+                              onClick={() => handleDeleteVoice(v.id)}
+                              className="flex h-8 w-8 items-center justify-center rounded-xl text-[#9CA3AF] hover:bg-red-50 hover:text-red-500"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
           )}
-        </button>
-      </footer>
+        </div>
+      </main>
     </div>
   )
 }

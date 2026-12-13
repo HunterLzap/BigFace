@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import time
 import uuid
 from pathlib import Path
 
+import edge_tts
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel
 
 from ..auth import check_admin_secret, is_admin_auth_enabled, require_admin
 from ..config import BASE_CONFIG
 from ..db import get_db, load_runtime_config
+from ..providers.asr_openai import OpenAICompatibleASR
+from ..providers.llm_openai import OpenAICompatibleLLM
+from ..providers.tts_edge import EdgeTTSProvider
+from ..providers.tts_mimo import MiMoTTSProvider
+from ..providers.tts_openai import OpenAICompatibleTTS
 from ..services.stats import get_token_usage_stats
 
 router = APIRouter(tags=["admin"])
@@ -19,14 +27,9 @@ class AdminVerifyPayload(BaseModel):
 
 
 class UpdateAdminSettingsPayload(BaseModel):
-    engine_type: str | None = None
     llm_base_url: str | None = None
     llm_api_key: str | None = None
     llm_model: str | None = None
-    review_llm_base_url: str | None = None
-    review_llm_api_key: str | None = None
-    review_llm_model: str | None = None
-    asr_provider: str | None = None
     asr_base_url: str | None = None
     asr_api_key: str | None = None
     asr_model: str | None = None
@@ -37,9 +40,31 @@ class UpdateAdminSettingsPayload(BaseModel):
     tts_voice: str | None = None
 
 
-class RegisterVoicePayload(BaseModel):
-    name: str
-    voice_ref: str
+class TestLLMPayload(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+
+
+class TestASRPayload(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+
+
+class TestTTSPayload(BaseModel):
+    provider: str = "edge"
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    voice: str = ""
+    text: str = "Hello, this is a voice test."
+
+
+class DetectVoicesPayload(BaseModel):
+    provider: str = "edge"
+    base_url: str = ""
+    api_key: str = ""
 
 
 @router.get("/api/admin/auth/status")
@@ -58,7 +83,7 @@ async def admin_auth_status(request: Request) -> dict:
 @router.post("/api/admin/auth/verify")
 async def admin_verify(payload: AdminVerifyPayload, response: Response) -> dict:
     if not check_admin_secret(payload.password):
-        raise HTTPException(status_code=401, detail="管理员口令不正确")
+        raise HTTPException(status_code=401, detail="管理口令不正确")
     response.set_cookie(
         key="bigface_admin",
         value=payload.password.strip(),
@@ -104,7 +129,7 @@ async def get_admin_settings() -> dict:
 @router.put("/api/admin/settings", dependencies=[Depends(require_admin)])
 async def update_admin_settings(payload: UpdateAdminSettingsPayload) -> dict:
     updates = payload.model_dump(exclude_none=True)
-    key_fields = {"llm_api_key", "review_llm_api_key", "asr_api_key", "tts_api_key"}
+    key_fields = {"llm_api_key", "asr_api_key", "tts_api_key"}
 
     conn = await get_db()
     try:
@@ -125,6 +150,167 @@ async def update_admin_settings(payload: UpdateAdminSettingsPayload) -> dict:
         await conn.close()
 
     return await _get_admin_overview()
+
+
+@router.post("/api/admin/test/llm", dependencies=[Depends(require_admin)])
+async def test_llm(payload: TestLLMPayload) -> dict:
+    cfg = await load_runtime_config()
+    base_url = payload.base_url.strip() or cfg.llm_base_url
+    api_key = payload.api_key.strip() or cfg.llm_api_key
+    model = payload.model.strip() or cfg.llm_model
+
+    if not base_url or not api_key or not model:
+        raise HTTPException(status_code=400, detail="请填写接口地址、模型与 API Key")
+
+    llm = OpenAICompatibleLLM(base_url=base_url, api_key=api_key, model=model, timeout=20.0)
+    t0 = time.perf_counter()
+    try:
+        reply, _ = await llm.complete(
+            messages=[{"role": "user", "content": "Reply with OK only."}],
+            temperature=0.0,
+            max_tokens=16,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    return {"ok": True, "latency_ms": elapsed_ms, "reply": reply[:80]}
+
+
+@router.post("/api/admin/test/asr", dependencies=[Depends(require_admin)])
+async def test_asr(payload: TestASRPayload) -> dict:
+    cfg = await load_runtime_config()
+    base_url = payload.base_url.strip() or cfg.asr_base_url
+    api_key = payload.api_key.strip() or cfg.asr_api_key
+    model = payload.model.strip() or cfg.asr_model
+
+    if not base_url or not api_key or not model:
+        raise HTTPException(status_code=400, detail="请填写接口地址、模型与 API Key")
+
+    # Synthesize a tiny real English speech sample via free edge-tts so ASR returns a real transcript
+    sample_audio = await EdgeTTSProvider().synthesize("Hello world.", "en", 3)
+    asr = OpenAICompatibleASR(base_url=base_url, api_key=api_key, model=model, timeout=25.0)
+    t0 = time.perf_counter()
+    try:
+        transcript = await asr.transcribe(sample_audio, "audio/mpeg", language="en")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    return {"ok": True, "latency_ms": elapsed_ms, "transcript": transcript}
+
+
+@router.post("/api/admin/test/tts", dependencies=[Depends(require_admin)])
+async def test_tts(payload: TestTTSPayload):
+    cfg = await load_runtime_config()
+    provider = (payload.provider or cfg.tts_provider or "edge").lower()
+    base_url = payload.base_url.strip() or cfg.tts_base_url
+    api_key = payload.api_key.strip() or cfg.tts_api_key
+    model = payload.model.strip() or cfg.tts_model
+    voice = payload.voice.strip() or cfg.tts_voice
+    sample_text = payload.text.strip() or "Hello, this is a voice test."
+
+    try:
+        if provider == "mimo":
+            tts = MiMoTTSProvider(
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                default_voice=voice or "mimo_default",
+            )
+        elif provider == "openai":
+            tts = OpenAICompatibleTTS(
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                default_voice=voice or "alloy",
+            )
+        else:
+            tts = EdgeTTSProvider()
+
+        audio_bytes = await tts.synthesize(sample_text, "en", 3, voice_override=voice or None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="未生成有效音频")
+    return Response(content=audio_bytes, media_type="audio/mpeg")
+
+
+@router.post("/api/admin/tts/voices", dependencies=[Depends(require_admin)])
+async def detect_tts_voices(payload: DetectVoicesPayload) -> dict:
+    """Auto-detect available voices for the selected TTS protocol + locally uploaded cloned voices."""
+    cfg = await load_runtime_config()
+    provider = (payload.provider or cfg.tts_provider or "edge").lower()
+    base_url = (payload.base_url.strip() or cfg.tts_base_url).rstrip("/")
+    api_key = payload.api_key.strip() or cfg.tts_api_key
+
+    detected: list[dict[str, str]] = []
+
+    # 1. Include locally uploaded cloned voices for external TTS protocols
+    if provider != "edge":
+        conn = await get_db()
+        try:
+            vcur = await conn.execute(
+                "SELECT name, voice_ref FROM cloned_voices ORDER BY created_at DESC"
+            )
+            for row in await vcur.fetchall():
+                detected.append(
+                    {"id": row["voice_ref"], "label": f"[克隆] {row['name']}", "locale": "cloned"}
+                )
+        finally:
+            await conn.close()
+
+    # 2. Detect provider-native voices
+    if provider == "edge":
+        target_prefixes = ("en-", "ja-", "ko-", "fr-", "de-", "es-", "it-", "ru-", "pt-", "th-", "zh-")
+        try:
+            all_voices = await edge_tts.list_voices()
+            for v in all_voices:
+                short_name = v.get("ShortName", "")
+                locale = v.get("Locale", "")
+                gender = v.get("Gender", "")
+                if any(locale.startswith(p) for p in target_prefixes):
+                    detected.append(
+                        {
+                            "id": short_name,
+                            "label": f"{short_name} · {gender}",
+                            "locale": locale,
+                        }
+                    )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"检测 Edge 音色失败: {exc}")
+    elif provider == "mimo":
+        for v in ("mimo_default", "Mia", "Chloe", "Milo", "Dean", "冰糖", "茉莉", "苏打", "白桦"):
+            detected.append({"id": v, "label": v, "locale": "preset"})
+    else:
+        # Try querying standard /audio/voices endpoint if gateway supports it
+        remote_found = False
+        if base_url and api_key:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.get(
+                        f"{base_url}/audio/voices",
+                        headers={"Authorization": f"Bearer {api_key}"},
+                    )
+                    if resp.status_code == 200:
+                        body = resp.json()
+                        items = body if isinstance(body, list) else (body.get("voices") or body.get("data") or [])
+                        for item in items:
+                            if isinstance(item, str):
+                                detected.append({"id": item, "label": item, "locale": "remote"})
+                                remote_found = True
+                            elif isinstance(item, dict):
+                                vid = item.get("id") or item.get("uri") or item.get("voice") or item.get("name")
+                                vname = item.get("name") or vid
+                                if vid:
+                                    detected.append({"id": str(vid), "label": str(vname), "locale": "remote"})
+                                    remote_found = True
+            except Exception:
+                pass
+        if not remote_found:
+            for v in ("alloy", "echo", "fable", "onyx", "nova", "shimmer"):
+                detected.append({"id": v, "label": v, "locale": "preset"})
+
+    return {"voices": detected}
 
 
 @router.post("/api/admin/voices/upload", dependencies=[Depends(require_admin)])
@@ -159,30 +345,6 @@ async def upload_cloned_voice(
             VALUES (?, ?, ?, ?)
             """,
             (voice_id, clean_name, voice_ref, str(dest)),
-        )
-        await conn.commit()
-    finally:
-        await conn.close()
-
-    return await _get_admin_overview()
-
-
-@router.post("/api/admin/voices/register", dependencies=[Depends(require_admin)])
-async def register_cloned_voice(payload: RegisterVoicePayload) -> dict:
-    clean_name = payload.name.strip()
-    clean_ref = payload.voice_ref.strip()
-    if not clean_name or not clean_ref:
-        raise HTTPException(status_code=400, detail="名称和音色 ID 不能为空")
-
-    voice_id = f"v-{uuid.uuid4().hex[:10]}"
-    conn = await get_db()
-    try:
-        await conn.execute(
-            """
-            INSERT INTO cloned_voices (id, name, voice_ref)
-            VALUES (?, ?, ?)
-            """,
-            (voice_id, clean_name, clean_ref),
         )
         await conn.commit()
     finally:
