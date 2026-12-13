@@ -206,7 +206,25 @@ async def test_tts(payload: TestTTSPayload):
     api_key = payload.api_key.strip() or cfg.tts_api_key
     model = payload.model.strip() or cfg.tts_model
     voice = payload.voice.strip() or cfg.tts_voice
-    sample_text = payload.text.strip() or "Hello, this is a voice test."
+
+    # Pick matching language & sample text when testing a specific Edge voice
+    v_lower = voice.lower()
+    if v_lower.startswith("zh-"):
+        lang_code, default_sample = "zh", "你好，这是一段语音试听测试。"
+    elif v_lower.startswith("ja-"):
+        lang_code, default_sample = "ja", "こんにちは、これは音声テストです。"
+    elif v_lower.startswith("ko-"):
+        lang_code, default_sample = "ko", "안녕하세요, 음성 테스트입니다."
+    elif v_lower.startswith("fr-"):
+        lang_code, default_sample = "fr", "Bonjour, ceci est un test vocal."
+    elif v_lower.startswith("de-"):
+        lang_code, default_sample = "de", "Hallo, das ist ein Sprachtest."
+    elif v_lower.startswith("es-"):
+        lang_code, default_sample = "es", "Hola, esta es una prueba de voz."
+    else:
+        lang_code, default_sample = "en", "Hello, this is a voice test."
+
+    sample_text = default_sample if payload.text == "Hello, this is a voice test." else (payload.text.strip() or default_sample)
 
     try:
         if provider == "mimo":
@@ -216,6 +234,7 @@ async def test_tts(payload: TestTTSPayload):
                 model=model,
                 default_voice=voice or "mimo_default",
             )
+            audio_bytes = await tts.synthesize(sample_text, lang_code, 3, voice_override=voice or None)
         elif provider == "openai":
             tts = OpenAICompatibleTTS(
                 base_url=base_url,
@@ -223,10 +242,16 @@ async def test_tts(payload: TestTTSPayload):
                 model=model,
                 default_voice=voice or "alloy",
             )
+            audio_bytes = await tts.synthesize(sample_text, lang_code, 3, voice_override=voice or None)
         else:
-            tts = EdgeTTSProvider()
-
-        audio_bytes = await tts.synthesize(sample_text, "en", 3, voice_override=voice or None)
+            # In admin TTS test, honor the exact selected Edge voice unconditionally
+            chosen_edge = voice or "en-US-AvaMultilingualNeural"
+            communicate = edge_tts.Communicate(text=sample_text, voice=chosen_edge)
+            chunks: list[bytes] = []
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    chunks.append(chunk["data"])
+            audio_bytes = b"".join(chunks)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
