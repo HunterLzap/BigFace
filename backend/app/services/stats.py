@@ -49,7 +49,7 @@ async def get_summary_stats(db_path: str | None = None) -> dict[str, Any]:
             streak_days += 1
             cursor_day -= timedelta(days=1)
 
-        # 3. Learned sentences (unique 'better' expressions from saved review highlights)
+        # 3. Learned sentences (unique 'better' expressions from reviews + drill mistakes)
         cur_reviews = await conn.execute(
             "SELECT review_json FROM sessions WHERE review_json IS NOT NULL"
         )
@@ -63,6 +63,12 @@ async def get_summary_stats(db_path: str | None = None) -> dict[str, Any]:
                 better = (h.get("better") or "").strip()
                 if better:
                     seen_better.add(better.lower())
+
+        cur_mistakes = await conn.execute("SELECT better FROM drill_mistakes")
+        for m in await cur_mistakes.fetchall():
+            better = (m["better"] or "").strip()
+            if better:
+                seen_better.add(better.lower())
 
         return {
             "streak_days": streak_days,

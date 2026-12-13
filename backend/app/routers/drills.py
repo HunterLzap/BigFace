@@ -50,12 +50,42 @@ async def get_drill_audio(question_id: str, level: int = 1):
     return Response(content=audio, media_type="audio/mpeg")
 
 
+async def _record_drill_mistake_if_needed(question_id: str, result: dict) -> None:
+    """Persist sub-optimal drill answers (< 80) into drill_mistakes so nothing is lost."""
+    if result.get("score", 100) >= 80 or not result.get("transcript"):
+        return
+    q = DRILL_BY_ID.get(question_id)
+    if not q:
+        return
+    conn = await get_db()
+    try:
+        await conn.execute(
+            """
+            INSERT INTO drill_mistakes (question_id, language, level, original, better, reason_zh)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                q.id,
+                q.language,
+                q.level,
+                result["transcript"],
+                result["sample_answer"],
+                f"快练得分 {result['score']} · 参考地道表达",
+            ),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+
 @router.post("/score-text")
 async def score_drill_text(payload: ScoreTextPayload) -> dict:
     try:
-        return score_drill_answer(payload.question_id, payload.transcript)
+        res = score_drill_answer(payload.question_id, payload.transcript)
     except KeyError:
         raise HTTPException(status_code=404, detail="题目不存在")
+    await _record_drill_mistake_if_needed(payload.question_id, res)
+    return res
 
 
 @router.post("/score-audio")
@@ -76,7 +106,9 @@ async def score_drill_audio(
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    return score_drill_answer(question_id, transcript)
+    res = score_drill_answer(question_id, transcript)
+    await _record_drill_mistake_if_needed(question_id, res)
+    return res
 
 
 @router.post("/complete")

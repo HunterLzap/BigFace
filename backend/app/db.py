@@ -65,6 +65,26 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS cloned_voices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    voice_ref TEXT NOT NULL,
+    audio_path TEXT,
+    ref_text TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS drill_mistakes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id TEXT NOT NULL,
+    language TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    original TEXT NOT NULL,
+    better TEXT NOT NULL,
+    reason_zh TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

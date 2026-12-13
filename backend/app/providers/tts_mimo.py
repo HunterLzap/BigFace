@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import httpx
 
@@ -44,16 +45,31 @@ class MiMoTTSProvider(TTSProvider):
             "Content-Type": "application/json",
         }
         pace_hint = "Speak slightly slower and very clearly." if level <= 2 else "Speak naturally and warmly."
+        chosen_voice = (voice_override or "").strip() or self.default_voice
+        user_content: str | list[dict] = pace_hint
+        audio_cfg: dict = {"format": "mp3"}
+
+        if chosen_voice.startswith("local:"):
+            path = Path(chosen_voice.removeprefix("local:"))
+            if path.is_file():
+                ext = path.suffix.lower().lstrip(".") or "wav"
+                b64_ref = base64.b64encode(path.read_bytes()).decode("ascii")
+                user_content = [
+                    {"type": "text", "text": pace_hint},
+                    {"type": "input_audio", "input_audio": {"data": b64_ref, "format": ext}},
+                ]
+            else:
+                audio_cfg["voice"] = "mimo_default"
+        else:
+            audio_cfg["voice"] = chosen_voice
+
         payload = {
             "model": self.model,
             "messages": [
-                {"role": "user", "content": pace_hint},
+                {"role": "user", "content": user_content},
                 {"role": "assistant", "content": text},
             ],
-            "audio": {
-                "voice": (voice_override or "").strip() or self.default_voice,
-                "format": "mp3",
-            },
+            "audio": audio_cfg,
         }
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:

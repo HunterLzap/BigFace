@@ -200,6 +200,15 @@ async def list_learned_expressions(limit: int = 80) -> dict:
             """
         )
         rows = await cur.fetchall()
+        mcur = await conn.execute(
+            """
+            SELECT question_id, language, level, original, better, reason_zh, created_at
+            FROM drill_mistakes
+            ORDER BY created_at DESC
+            LIMIT 80
+            """
+        )
+        mistake_rows = await mcur.fetchall()
     finally:
         await conn.close()
 
@@ -230,4 +239,23 @@ async def list_learned_expressions(limit: int = 80) -> dict:
                 break
         if len(items) >= limit:
             break
+
+    for m in mistake_rows:
+        if len(items) >= limit:
+            break
+        better = (m["better"] or "").strip()
+        if not better or better.lower() in seen:
+            continue
+        seen.add(better.lower())
+        items.append(
+            {
+                "session_id": f"drill-{m['question_id']}",
+                "language": m["language"],
+                "level": m["level"],
+                "original": m["original"],
+                "better": better,
+                "reason_zh": m["reason_zh"],
+                "date": m["created_at"],
+            }
+        )
     return {"expressions": items}

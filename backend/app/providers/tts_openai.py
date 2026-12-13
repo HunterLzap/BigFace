@@ -1,9 +1,25 @@
 from __future__ import annotations
 
+import base64
+from pathlib import Path
+
 import httpx
 
 from ..levels import LEVELS
 from .base import TTSProvider
+
+
+def _load_local_voice_file(voice_value: str) -> tuple[str, str] | None:
+    """If voice_value starts with 'local:', load the uploaded reference audio as (base64_data, mime)."""
+    if not voice_value.startswith("local:"):
+        return None
+    path = Path(voice_value.removeprefix("local:"))
+    if not path.is_file():
+        return None
+    ext = path.suffix.lower().lstrip(".")
+    mime = "audio/wav" if ext == "wav" else "audio/mpeg" if ext == "mp3" else "audio/mp4"
+    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    return b64, mime
 
 
 class OpenAICompatibleTTS(TTSProvider):
@@ -37,13 +53,20 @@ class OpenAICompatibleTTS(TTSProvider):
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        payload = {
+        chosen_voice = (voice_override or "").strip() or self.default_voice
+        payload: dict = {
             "model": self.model,
             "input": text,
-            "voice": (voice_override or "").strip() or self.default_voice,
+            "voice": chosen_voice,
             "speed": lvl.tts_speed,
             "response_format": "mp3",
         }
+        local_ref = _load_local_voice_file(chosen_voice)
+        if local_ref:
+            b64_audio, mime = local_ref
+            # Compatible with CosyVoice2 / FishSpeech / SiliconFlow reference voice cloning payloads
+            payload["voice"] = ""
+            payload["references"] = [{"audio": f"data:{mime};base64,{b64_audio}", "text": ""}]
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await client.post(url, headers=headers, json=payload)

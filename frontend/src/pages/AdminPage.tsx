@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ArrowLeft, Check, ChevronDown, ChevronUp } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, ChevronDown, ChevronUp, Trash2, Upload } from 'lucide-react'
 
 interface AdminConfig {
   llm_base_url: string
@@ -30,17 +30,23 @@ interface AdminUsage {
   user_turns_count: number
 }
 
+interface ClonedVoice {
+  id: string
+  name: string
+  voice_ref: string
+  audio_path: string | null
+  created_at: string
+}
+
 interface AdminData {
   config: AdminConfig
   usage: AdminUsage
-}
-
-function getBasePath(): string {
-  return window.location.pathname.replace(/\/admin\/?$/, '')
+  voices: ClonedVoice[]
 }
 
 function adminApiUrl(path: string): string {
-  return `${getBasePath()}${path}`
+  const base = window.location.pathname.replace(/\/admin\/?$/, '')
+  return `${base}${path}`
 }
 
 const TTS_TABS = [
@@ -58,9 +64,13 @@ export function AdminPage() {
   const [data, setData] = useState<AdminData | null>(null)
   const [form, setForm] = useState<Record<string, string>>({})
   const [showReviewOverride, setShowReviewOverride] = useState(false)
+  const [voiceName, setVoiceName] = useState('')
+  const [uploadingVoice, setUploadingVoice] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const applyData = (res: AdminData) => {
     setData(res)
@@ -141,6 +151,44 @@ export function AdminPage() {
     }
   }
 
+  const handleUploadVoice = async (file: File) => {
+    const label = voiceName.trim() || file.name.replace(/\.[^.]+$/, '')
+    setUploadingVoice(true)
+    setError('')
+    try {
+      const fd = new FormData()
+      fd.append('name', label)
+      fd.append('file', file)
+      const res = await fetch(adminApiUrl('/api/admin/voices/upload'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: fd,
+      })
+      if (!res.ok) throw new Error('上传失败')
+      const updated = (await res.json()) as AdminData
+      applyData(updated)
+      setVoiceName('')
+      if (updated.voices[0]) {
+        setForm((prev) => ({ ...prev, tts_voice: updated.voices[0].voice_ref }))
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传失败')
+    } finally {
+      setUploadingVoice(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleDeleteVoice = async (id: string) => {
+    const res = await fetch(adminApiUrl(`/api/admin/voices/${id}`), {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      applyData(await res.json())
+    }
+  }
+
   if (!authChecked) {
     return <div className="h-full bg-[#FAFAF8]" />
   }
@@ -148,7 +196,7 @@ export function AdminPage() {
   if (!authenticated) {
     return (
       <div className="mx-auto flex h-full w-full max-w-sm flex-col items-center justify-center px-8">
-        <h1 className="text-2xl font-extrabold text-[#1F2937]">控制台</h1>
+        <h1 className="text-2xl font-extrabold text-[#1F2937]">云端控制台</h1>
         <input
           type="password"
           value={password}
@@ -176,16 +224,8 @@ export function AdminPage() {
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-lg flex-col px-6 safe-top safe-bottom">
-      <header className="flex items-center justify-between pt-3 pb-6">
-        <a
-          href={`${getBasePath() || ''}/`}
-          aria-label="返回学习端"
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#4B5563] shadow-[0_2px_10px_rgba(0,0,0,0.04)] active:scale-95"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </a>
-        <h1 className="text-base font-extrabold text-[#1F2937]">云端控制台</h1>
-        <div className="w-10" />
+      <header className="pt-4 pb-6 text-center">
+        <h1 className="text-lg font-extrabold text-[#1F2937]">BigFace 云端控制台</h1>
       </header>
 
       {/* Single clean metrics bar */}
@@ -215,9 +255,9 @@ export function AdminPage() {
       )}
 
       <main className="flex-1 space-y-5 pb-8">
-        {/* Chat LLM */}
+        {/* LLM */}
         <section className="rounded-3xl bg-white p-5 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-          <div className="text-sm font-bold text-[#1F2937]">对话</div>
+          <div className="text-sm font-bold text-[#1F2937]">文本模型</div>
           <input
             value={form.llm_base_url || ''}
             onChange={(e) => setForm({ ...form, llm_base_url: e.target.value })}
@@ -302,7 +342,7 @@ export function AdminPage() {
           />
         </section>
 
-        {/* TTS */}
+        {/* TTS + Cloned Voices */}
         <section className="rounded-3xl bg-white p-5 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-bold text-[#1F2937]">语音合成</span>
@@ -355,6 +395,70 @@ export function AdminPage() {
             placeholder="音色"
             className={inputClass}
           />
+
+          {/* Cloned voice upload & selection (when using external TTS) */}
+          {(form.tts_provider || 'edge') !== 'edge' && (
+            <div className="pt-2 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <input
+                  value={voiceName}
+                  onChange={(e) => setVoiceName(e.target.value)}
+                  placeholder="克隆音色名称"
+                  className="flex-1 rounded-2xl bg-[#FAFAF8] px-3.5 py-2.5 text-xs text-[#1F2937] outline-none"
+                />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) handleUploadVoice(f)
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingVoice}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-[#1F2937] px-3.5 py-2.5 text-xs font-bold text-white active:scale-95 disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {uploadingVoice ? '上传中' : '上传参考音'}
+                </button>
+              </div>
+
+              {data && data.voices.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {data.voices.map((v) => {
+                    const active = form.tts_voice === v.voice_ref
+                    return (
+                      <div
+                        key={v.id}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold ${
+                          active ? 'bg-[#58CC02] text-white' : 'bg-[#FAFAF8] text-[#4B5563]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, tts_voice: v.voice_ref })}
+                        >
+                          {v.name}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="删除音色"
+                          onClick={() => handleDeleteVoice(v.id)}
+                          className="opacity-70 hover:opacity-100"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {error && <p className="text-center text-xs text-red-500">{error}</p>}
