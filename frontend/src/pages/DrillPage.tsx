@@ -38,6 +38,17 @@ export function DrillPage({
     phaseRef.current = phase
   }, [phase])
 
+  useEffect(() => {
+    audioPlayer.setOnPlayingChange((playing) => {
+      if (playing) {
+        if (phaseRef.current !== 'recording') setPhase('speaking')
+      } else if (phaseRef.current === 'speaking') {
+        setPhase('idle')
+      }
+    })
+    return () => audioPlayer.setOnPlayingChange(undefined)
+  }, [audioPlayer])
+
   const playQuestionAudio = useCallback(
     async (q: DrillQuestion) => {
       setPhase('thinking')
@@ -47,7 +58,6 @@ export function DrillPage({
         const buf = await api.fetchDrillAudio(q.id, level)
         setPhase('speaking')
         await audioPlayer.enqueueAudio(buf)
-        setPhase('idle')
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : '语音加载失败')
         setPhase('idle')

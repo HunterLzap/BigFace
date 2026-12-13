@@ -68,15 +68,27 @@ export function CallPage({ session, audioPlayer, autoSubtitle, onCallEnded }: Ca
     return () => window.cancelAnimationFrame(rafId)
   }, [audioPlayer])
 
+  // Keep orb speaking state synced with actual Web Audio playback completion
+  useEffect(() => {
+    audioPlayer.setOnPlayingChange((playing) => {
+      if (playing) {
+        if (phaseRef.current !== 'recording') setPhase('speaking')
+      } else if (phaseRef.current === 'speaking') {
+        setPhase('idle')
+      }
+    })
+    return () => audioPlayer.setOnPlayingChange(undefined)
+  }, [audioPlayer])
+
   // Connect WebSocket
   useEffect(() => {
     const client = new CallSocketClient(
       session.session_id,
       (ev) => {
         if (ev.type === 'state') {
-          if (phaseRef.current !== 'recording') {
-            setPhase(ev.state)
-          }
+          if (phaseRef.current === 'recording') return
+          if (ev.state === 'idle' && audioPlayer.isPlaying()) return
+          setPhase(ev.state)
         } else if (ev.type === 'assistant_turn_start') {
           audioPlayer.beginNewReply()
           setLastTurnIndex(ev.turn_index)

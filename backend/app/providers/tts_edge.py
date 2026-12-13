@@ -18,7 +18,12 @@ class EdgeTTSProvider(TTSProvider):
     ) -> bytes:
         lang = LANGUAGES.get(language, LANGUAGES["en"])
         lvl = LEVELS.get(level, LEVELS[1])
-        voice = (voice_override or "").strip() or lang.default_edge_voice
+        override = (voice_override or "").strip()
+        # Only apply Edge voice override if it is Multilingual or matches the target language prefix
+        if override and ("Multilingual" in override or override.lower().startswith(f"{lang.code}-")):
+            voice = override
+        else:
+            voice = lang.default_edge_voice
 
         communicate = edge_tts.Communicate(text=text, voice=voice, rate=lvl.tts_rate)
         chunks: list[bytes] = []

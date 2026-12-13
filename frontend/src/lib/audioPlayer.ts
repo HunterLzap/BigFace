@@ -37,6 +37,14 @@ export class SeamlessAudioPlayer {
     return this.ctx
   }
 
+  public setOnPlayingChange(cb?: (playing: boolean) => void): void {
+    this.onPlayingChange = cb
+  }
+
+  public isPlaying(): boolean {
+    return this.playingCount > 0
+  }
+
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol))
     if (this.gainNode && this.ctx) {
