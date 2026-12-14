@@ -147,9 +147,9 @@ export function HistoryPage({ onBack, onOpenSession }: HistoryPageProps) {
                           </div>
                         </div>
                         <p className="mt-1.5 text-base font-bold text-[#1F2937]">{s.scenario_title}</p>
-                        {s.summary_zh && (
+                        {s.topic_preview && (
                           <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[#6B7280]">
-                            {s.summary_zh}
+                            {s.topic_preview}
                           </p>
                         )}
                       </button>

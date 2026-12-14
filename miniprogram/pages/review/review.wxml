@@ -13,32 +13,44 @@
     <!-- Full transcript expanded by default -->
     <view wx:if="{{turns.length}}" class="turns-list">
       <view wx:for="{{turns}}" wx:key="turn_index" class="turn-item {{item.role === 'user' ? 'turn-item-user' : 'turn-item-ai'}}">
-        <view class="turn-bubble {{item.role === 'user' ? 'turn-user' : 'turn-ai'}}">
-          <text class="turn-txt">{{item.transcript}}</text>
-          <text wx:if="{{item.translation_zh}}" class="turn-zh">{{item.translation_zh}}</text>
+        <!-- User bubble with embedded collapsible correction -->
+        <view wx:if="{{item.role === 'user'}}" class="turn-bubble turn-user">
+          <view class="turn-user-main">
+            <text class="turn-txt">{{item.transcript}}</text>
+          </view>
+
+          <view
+            wx:if="{{item.correction}}"
+            class="bubble-corr"
+            data-index="{{index}}"
+            bindtap="toggleCorrection"
+          >
+            <view class="corr-head">
+              <text class="corr-label">表达与读法优化</text>
+              <text class="corr-arrow">{{item.expanded ? '▴' : '▾'}}</text>
+            </view>
+            <view wx:if="{{item.expanded}}" class="corr-body">
+              <text wx:if="{{item.correction.original}}" class="corr-orig">{{item.correction.original}}</text>
+              <text class="corr-better">{{item.correction.better}}</text>
+              <text wx:if="{{item.correction.reason_zh}}" class="corr-reason">{{item.correction.reason_zh}}</text>
+              <view wx:if="{{item.correction.pronunciation_tip}}" class="corr-pron">
+                <text class="corr-pron-tag">读法</text>
+                <text class="corr-pron-txt">{{item.correction.pronunciation_tip}}</text>
+              </view>
+            </view>
+          </view>
         </view>
 
-        <!-- Separate collapsible phrasing optimization below user's original bubble -->
-        <view
-          wx:if="{{item.role === 'user' && item.correction}}"
-          class="correction-box"
-          data-index="{{index}}"
-          bindtap="toggleCorrection"
-        >
-          <view class="corr-head">
-            <text class="corr-label">表达优化</text>
-            <text class="corr-arrow">{{item.expanded ? '▴' : '▾'}}</text>
-          </view>
-          <view wx:if="{{item.expanded}}" class="corr-body">
-            <text class="corr-better">{{item.correction.better}}</text>
-            <text wx:if="{{item.correction.reason_zh}}" class="corr-reason">{{item.correction.reason_zh}}</text>
-          </view>
+        <!-- AI bubble -->
+        <view wx:else class="turn-bubble turn-ai">
+          <text class="turn-txt">{{item.transcript}}</text>
+          <text wx:if="{{item.translation_zh}}" class="turn-zh">{{item.translation_zh}}</text>
         </view>
       </view>
     </view>
 
-    <!-- Overall evaluation placed at the bottom -->
-    <view wx:if="{{review && (review.exam || review.summary_zh)}}" class="overall-section">
+    <!-- Overall detailed evaluation placed at the bottom -->
+    <view wx:if="{{review && (review.exam || review.summary_zh || (review.details && review.details.length))}}" class="overall-section">
       <view wx:if="{{review.exam}}" class="exam-card {{review.exam.passed ? 'exam-pass' : 'exam-fail'}}">
         <view class="exam-top">
           <text class="exam-title">{{review.exam.passed ? '考核通过' : '差一点'}}</text>
@@ -47,9 +59,15 @@
         <text wx:if="{{review.exam.verdict_zh}}" class="exam-verdict">{{review.exam.verdict_zh}}</text>
       </view>
 
-      <view wx:if="{{review.summary_zh}}" class="card summary-card">
+      <view wx:if="{{review.summary_zh || (review.details && review.details.length)}}" class="card summary-card">
         <text class="summary-title">整体评价</text>
-        <text class="summary">{{review.summary_zh}}</text>
+        <text wx:if="{{review.summary_zh}}" class="summary">{{review.summary_zh}}</text>
+        <view wx:if="{{review.details && review.details.length}}" class="details-list">
+          <view wx:for="{{review.details}}" wx:key="label" class="detail-item">
+            <text class="detail-label">{{item.label}}</text>
+            <text class="detail-content">{{item.content}}</text>
+          </view>
+        </view>
       </view>
     </view>
 

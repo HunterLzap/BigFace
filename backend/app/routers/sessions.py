@@ -87,7 +87,8 @@ async def list_sessions(
             SELECT
                 s.id, s.scenario_title, s.language, s.level, s.mode,
                 s.status, s.exam_passed, s.started_at, s.ended_at, s.review_json,
-                (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.role = 'user') AS user_turns
+                (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.role = 'user') AS user_turns,
+                (SELECT t.transcript FROM turns t WHERE t.session_id = s.id AND t.role = 'user' ORDER BY t.turn_index ASC LIMIT 1) AS first_user_turn
             FROM sessions s
             WHERE s.user_id = ?
             ORDER BY s.started_at DESC
@@ -102,15 +103,21 @@ async def list_sessions(
     items = []
     for r in rows:
         summary_zh = ""
+        display_title = r["scenario_title"]
         if r["review_json"]:
             try:
-                summary_zh = json.loads(r["review_json"]).get("summary_zh", "")
+                rev = json.loads(r["review_json"])
+                summary_zh = rev.get("summary_zh", "")
+                inferred = (rev.get("topic_title_zh") or "").strip()
+                if inferred and display_title in ("自由聊", "新对话", ""):
+                    display_title = inferred
             except Exception:
                 summary_zh = ""
         items.append(
             {
                 "id": r["id"],
-                "scenario_title": r["scenario_title"],
+                "scenario_title": display_title,
+                "topic_preview": (r["first_user_turn"] or "").strip(),
                 "language": r["language"],
                 "level": r["level"],
                 "mode": r["mode"],

@@ -58,6 +58,12 @@ export interface ReviewHighlight {
   original: string
   better: string
   reason_zh: string
+  pronunciation_tip?: string
+}
+
+export interface ReviewDetailPoint {
+  label: string
+  content: string
 }
 
 export interface ExamResult {
@@ -73,7 +79,9 @@ export interface ExamResult {
 }
 
 export interface ReviewData {
+  topic_title_zh?: string
   summary_zh: string
+  details?: ReviewDetailPoint[]
   highlights: ReviewHighlight[]
   exam?: ExamResult
 }
@@ -106,6 +114,7 @@ export interface SessionDetail {
 export interface SessionListItem {
   id: string
   scenario_title: string
+  topic_preview?: string
   language: string
   level: number
   mode: 'practice' | 'exam'

@@ -54,24 +54,31 @@ def _build_review_messages(
         )
 
     system = (
-        f"You are a concise {lang.native_name} speaking coach reviewing a learner's voice session.\n"
-        f"Current level: L{lvl.level} ({lvl.cefr}). Target upgrade phrasing: L{lvl.level}-{next_lvl.cefr} (only half a step up, natural and practical, never obscure).\n"
+        f"You are an expert, practical {lang.native_name} speaking & pronunciation coach reviewing a learner's voice session.\n"
+        f"Current level: L{lvl.level} ({lvl.cefr}). Target upgrade phrasing: L{lvl.level}-{next_lvl.cefr} (natural, practical, immediately usable).\n"
         "Output ONLY valid JSON with this exact schema:\n"
         "{\n"
-        '  "topic_title_zh": "本次实际沟通的简短中文主题名（4到10字，如：咖啡店点单、旅行问路）",\n'
-        '  "summary_zh": "一句话中文总评（肯定亮点 + 一个最核心的改进方向，不超过45字）",\n'
+        '  "topic_title_zh": "本次实际沟通的简短中文主题名（4到10字，如：会议受挫倾诉、咖啡店点单）",\n'
+        '  "summary_zh": "一句凝练总评（结合本次实际话题，不写空话）",\n'
+        '  "details": [\n'
+        '    {"label": "用词与句式", "content": "结合本次具体原句，指出最值得改的用词/语法/中式表达，并给出可直接复用的地道句型"},\n'
+        '    {"label": "发音与读法", "content": "结合本次对话中出现的关键单词和短语，给出具体的音标/重音位置、连读弱读、尾音或语调读法指导"},\n'
+        '    {"label": "下次练习", "content": "给出一个具体可立刻执行的口语微练习建议"}\n'
+        "  ],\n"
         '  "highlights": [\n'
         "    {\n"
         '      "turn_index": 1,\n'
         '      "original": "learner original sentence",\n'
         '      "better": "more natural target-language phrasing",\n'
-        '      "reason_zh": "极简一句中文点拨（不超过22字）"\n'
+        '      "reason_zh": "具体说明原句哪里不地道、为什么这样改（20-60字，禁止泛泛而谈）",\n'
+        '      "pronunciation_tip": "针对 better 句中的关键词/难词给出具体读法：音标/重音/连读/停顿节奏提示（中文说明）"\n'
         "    }\n"
         "  ]\n"
         "}\n"
         "Rules:\n"
         "- IGNORE opening Chinese setup turns where the learner is just choosing or confirming the conversation topic with the assistant (e.g. '我想聊点咖啡', '是的'). Do NOT include those setup turns in highlights.\n"
         "- For the actual target-language practice turns, include EVERY learner turn that has a grammar error, unnatural phrasing, or mixed-in Chinese when stuck (up to 8 turns), always using the exact turn_index.\n"
+        "- NEVER give generic advice like '多加练习' or '统一用自然英文'. Always reference exact words/phrases from this session.\n"
         "- Skip turns that are already completely natural.\n"
         "- Never invent turns that did not happen."
         f"{exam_block}"
@@ -155,7 +162,7 @@ async def generate_or_get_review(
             mode=session["mode"],
             turns=turn_rows,
         )
-        raw_content, usage = await llm.complete(messages, temperature=0.2, max_tokens=1200, json_mode=True)
+        raw_content, usage = await llm.complete(messages, temperature=0.25, max_tokens=1800, json_mode=True)
         try:
             review_data = _extract_json_object(raw_content)
         except Exception:

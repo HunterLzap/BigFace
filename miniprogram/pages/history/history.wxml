@@ -32,7 +32,7 @@
               </view>
             </view>
             <text class="item-title">{{s.scenario_title}}</text>
-            <text wx:if="{{s.summary_zh}}" class="summary">{{s.summary_zh}}</text>
+            <text wx:if="{{s.topic_preview}}" class="topic-preview">{{s.topic_preview}}</text>
           </view>
         </view>
       </view>
