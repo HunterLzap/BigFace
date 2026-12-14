@@ -1,5 +1,6 @@
 <view class="login-wrap">
-  <text class="brand">BigFace</text>
+  <image class="brand-logo" src="/assets/logo.png" mode="aspectFit" />
+  <text class="brand">大面试官</text>
   <input class="field" placeholder="用户名" value="{{username}}" bindinput="onUserInput" />
   <input class="field" password="true" placeholder="密码" value="{{password}}" bindinput="onPwdInput" bindconfirm="onLogin" />
   <text wx:if="{{error}}" class="err">{{error}}</text>

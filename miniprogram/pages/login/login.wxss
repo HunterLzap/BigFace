@@ -5,12 +5,18 @@
   justify-content: center;
   padding: 0 64rpx 140rpx;
 }
+.brand-logo {
+  width: 160rpx;
+  height: 160rpx;
+  margin: 0 auto 24rpx;
+  border-radius: 36rpx;
+}
 .brand {
   text-align: center;
-  font-size: 60rpx;
+  font-size: 56rpx;
   font-weight: 800;
   color: #1F2937;
-  margin-bottom: 72rpx;
+  margin-bottom: 64rpx;
 }
 .field {
   width: 100%;

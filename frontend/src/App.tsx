@@ -179,7 +179,8 @@ function LearnerApp() {
     if (authMode === 'user') {
       return (
         <div className="mx-auto flex min-h-[100dvh] w-full max-w-sm flex-col items-center justify-center px-8">
-          <h1 className="text-2xl font-extrabold text-[#1F2937]">BigFace</h1>
+          <img src="./icon-192.png" alt="大面试官" className="mb-3 h-20 w-20 rounded-2xl" />
+          <h1 className="text-2xl font-extrabold text-[#1F2937]">大面试官</h1>
           <input
             value={loginUsername}
             onChange={(e) => setLoginUsername(e.target.value)}

@@ -1,5 +1,5 @@
 {
-  "description": "BigFace 外语口语对话小程序",
+  "description": "大面试官 - 你最好的外语学习搭子",
   "miniprogramRoot": "./",
   "compileType": "miniprogram",
   "setting": {
