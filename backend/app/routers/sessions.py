@@ -39,6 +39,7 @@ async def create_session(
         scenario_id = payload.scenario_id
         scenario_title = (payload.custom_topic or "").strip()
 
+        setup_stage = "active"
         if mode == "exam":
             scenario_title = f"L{level} 晋级考核"
             scenario_id = None
@@ -48,15 +49,16 @@ async def create_session(
             if row:
                 scenario_title = row["title"]
         if not scenario_title:
-            scenario_title = "自由聊"
+            scenario_title = "新对话"
+            setup_stage = "ask_topic"
 
         session_id = uuid.uuid4().hex[:16]
         await conn.execute(
             """
-            INSERT INTO sessions (id, user_id, scenario_id, scenario_title, language, level, mode, engine_type, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
+            INSERT INTO sessions (id, user_id, scenario_id, scenario_title, language, level, mode, engine_type, status, setup_stage)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
             """,
-            (session_id, user.id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type),
+            (session_id, user.id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type, setup_stage),
         )
         await conn.commit()
     finally:
@@ -69,6 +71,7 @@ async def create_session(
         "language": lang_code,
         "level": level,
         "mode": mode,
+        "setup_stage": setup_stage,
     }
 
 

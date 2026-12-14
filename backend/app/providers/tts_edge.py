@@ -19,16 +19,24 @@ class EdgeTTSProvider(TTSProvider):
         level: int,
         voice_override: str | None = None,
     ) -> bytes:
-        lang = LANGUAGES.get(language, LANGUAGES["en"])
-        lvl = LEVELS.get(level, LEVELS[1])
         override = (voice_override or "").strip()
-        if override and ("Multilingual" in override or override.lower().startswith(f"{lang.code}-")):
-            voice = override
+        if language == "zh":
+            if override and ("Multilingual" in override or override.lower().startswith("zh-")):
+                voice = override
+            else:
+                voice = "zh-CN-XiaoxiaoNeural"
+            rate = "+0%"
         else:
-            voice = lang.default_edge_voice
+            lang = LANGUAGES.get(language, LANGUAGES["en"])
+            lvl = LEVELS.get(level, LEVELS[1])
+            if override and ("Multilingual" in override or override.lower().startswith(f"{lang.code}-")):
+                voice = override
+            else:
+                voice = lang.default_edge_voice
+            rate = lvl.tts_rate
 
         t0 = time.perf_counter()
-        communicate = edge_tts.Communicate(text=text, voice=voice, rate=lvl.tts_rate)
+        communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
         chunks: list[bytes] = []
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":

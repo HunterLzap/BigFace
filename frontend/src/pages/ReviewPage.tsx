@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ChevronDown, ChevronUp, RotateCcw, Trophy } from 'lucide-react'
-import { api, type ReviewData, type SessionDetail } from '../lib/api'
+import { api, type ReviewData, type ReviewHighlight, type SessionDetail } from '../lib/api'
 
 interface ReviewPageProps {
   sessionId: string
@@ -13,7 +13,7 @@ export function ReviewPage({ sessionId, onBackHome, onPracticeAgain }: ReviewPag
   const [review, setReview] = useState<ReviewData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [showTranscript, setShowTranscript] = useState(false)
+  const [expandedTurns, setExpandedTurns] = useState<Record<number, boolean>>({})
 
   useEffect(() => {
     let cancelled = false
@@ -47,6 +47,20 @@ export function ReviewPage({ sessionId, onBackHome, onPracticeAgain }: ReviewPag
       cancelled = true
     }
   }, [sessionId])
+
+  const highlightMap = useMemo(() => {
+    const map = new Map<number, ReviewHighlight>()
+    for (const h of review?.highlights || []) {
+      if (h && h.turn_index !== undefined && h.turn_index !== null) {
+        map.set(Number(h.turn_index), h)
+      }
+    }
+    return map
+  }, [review])
+
+  const toggleCorrection = (turnIndex: number) => {
+    setExpandedTurns((prev) => ({ ...prev, [turnIndex]: !prev[turnIndex] }))
+  }
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-md flex-col px-6 safe-top safe-bottom">
@@ -82,78 +96,22 @@ export function ReviewPage({ sessionId, onBackHome, onPracticeAgain }: ReviewPag
         </div>
       ) : (
         <main className="flex-1 space-y-6 pb-8">
-          {/* Exam verdict badge if exam mode */}
-          {review?.exam && (
-            <div
-              className={`rounded-3xl p-5 ${
-                review.exam.passed
-                  ? 'bg-[#58CC02]/12 text-[#2E7D00]'
-                  : 'bg-[#FEF3C7] text-[#92400E]'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-lg font-extrabold">
-                  <Trophy className="h-5 w-5" />
-                  <span>{review.exam.passed ? '考核通过' : '差一点'}</span>
-                </div>
-                <span className="text-2xl font-black">{review.exam.overall_score}</span>
-              </div>
-              {review.exam.verdict_zh && (
-                <p className="mt-2 text-sm font-medium opacity-90">{review.exam.verdict_zh}</p>
-              )}
-            </div>
-          )}
-
-          {/* Concise summary */}
-          {review?.summary_zh && (
-            <p className="text-lg font-bold leading-relaxed text-[#1F2937]">{review.summary_zh}</p>
-          )}
-
-          {/* 3-5 curated phrasing upgrades */}
-          {review?.highlights && review.highlights.length > 0 && (
-            <div className="space-y-4">
-              {review.highlights.map((item, idx) => (
-                <div
-                  key={`${item.turn_index}-${idx}`}
-                  className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
-                >
-                  <p className="text-sm text-[#9CA3AF] line-through decoration-[#D1D5DB]">
-                    {item.original}
-                  </p>
-                  <p className="mt-2 text-base font-bold text-[#1F2937]">{item.better}</p>
-                  {item.reason_zh && (
-                    <p className="mt-2.5 text-xs font-medium text-[#58CC02]">{item.reason_zh}</p>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Collapsible full transcript */}
+          {/* Full conversation expanded by default */}
           {detail && detail.turns.length > 0 && (
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={() => setShowTranscript((v) => !v)}
-                className="flex w-full items-center justify-between rounded-2xl bg-white px-5 py-3.5 text-sm font-semibold text-[#4B5563]"
-              >
-                <span>完整对话 ({detail.turns.length})</span>
-                {showTranscript ? (
-                  <ChevronUp className="h-4 w-4 text-[#9CA3AF]" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 text-[#9CA3AF]" />
-                )}
-              </button>
-
-              {showTranscript && (
-                <div className="mt-3 space-y-3">
-                  {detail.turns.map((t) => (
+            <div className="space-y-4">
+              {detail.turns.map((t) => {
+                const corr = t.role === 'user' ? (t.correction || highlightMap.get(t.turn_index) || null) : null
+                const isExpanded = Boolean(expandedTurns[t.turn_index])
+                return (
+                  <div
+                    key={t.turn_index}
+                    className={`flex flex-col ${t.role === 'user' ? 'items-end' : 'items-start'}`}
+                  >
                     <div
-                      key={t.turn_index}
-                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                      className={`max-w-[84%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                         t.role === 'user'
-                          ? 'ml-8 bg-[#1F2937] text-white'
-                          : 'mr-8 bg-white text-[#1F2937]'
+                          ? 'bg-[#1F2937] text-white'
+                          : 'bg-white text-[#1F2937] shadow-[0_2px_10px_rgba(0,0,0,0.03)]'
                       }`}
                     >
                       <p>{t.transcript}</p>
@@ -161,10 +119,72 @@ export function ReviewPage({ sessionId, onBackHome, onPracticeAgain }: ReviewPag
                         <p className="mt-1.5 text-xs opacity-70">{t.translation_zh}</p>
                       )}
                     </div>
-                  ))}
+
+                    {corr && (
+                      <button
+                        type="button"
+                        onClick={() => toggleCorrection(t.turn_index)}
+                        className="mt-2 max-w-[84%] min-w-[140px] rounded-2xl border border-[#58CC02]/30 bg-white px-4 py-2.5 text-left shadow-[0_2px_10px_rgba(88,204,2,0.06)]"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-xs font-bold text-[#3F9700]">表达优化</span>
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5 text-[#58CC02]" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 text-[#58CC02]" />
+                          )}
+                        </div>
+                        {isExpanded && (
+                          <div className="mt-2.5 border-t border-[#F3F4F6] pt-2.5">
+                            <p className="text-sm font-bold text-[#1F2937]">{corr.better}</p>
+                            {corr.reason_zh && (
+                              <p className="mt-1.5 text-xs font-medium text-[#58CC02]">
+                                {corr.reason_zh}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Overall evaluation placed at the bottom */}
+          {review && (review.exam || review.summary_zh) && (
+            <section className="space-y-4 pt-2">
+              {review.exam && (
+                <div
+                  className={`rounded-3xl p-5 ${
+                    review.exam.passed
+                      ? 'bg-[#58CC02]/12 text-[#2E7D00]'
+                      : 'bg-[#FEF3C7] text-[#92400E]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-lg font-extrabold">
+                      <Trophy className="h-5 w-5" />
+                      <span>{review.exam.passed ? '考核通过' : '差一点'}</span>
+                    </div>
+                    <span className="text-2xl font-black">{review.exam.overall_score}</span>
+                  </div>
+                  {review.exam.verdict_zh && (
+                    <p className="mt-2 text-sm font-medium opacity-90">{review.exam.verdict_zh}</p>
+                  )}
                 </div>
               )}
-            </div>
+
+              {review.summary_zh && (
+                <div className="rounded-3xl bg-white p-5 shadow-[0_2px_12px_rgba(0,0,0,0.03)]">
+                  <p className="mb-1.5 text-xs font-bold text-[#9CA3AF]">整体评价</p>
+                  <p className="text-base font-bold leading-relaxed text-[#1F2937]">
+                    {review.summary_zh}
+                  </p>
+                </div>
+              )}
+            </section>
           )}
         </main>
       )}

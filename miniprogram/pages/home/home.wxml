@@ -23,32 +23,13 @@
     </view>
   </view>
 
-  <!-- Center Topic Selection -->
+  <!-- Center Minimal Focus -->
   <view class="main-area">
-    <text class="title">聊点什么</text>
-    <view class="pills-wrap">
-      <view
-        wx:for="{{scenarios}}"
-        wx:key="id"
-        class="topic-pill {{selectedScenarioId === item.id ? 'topic-pill-active' : ''}}"
-        data-id="{{item.id}}"
-        bindtap="selectScenario"
-      >
-        {{item.title}}
-      </view>
-      <view class="topic-pill topic-pill-add" bindtap="toggleAddTopic">+ 自定义</view>
+    <view class="hero-orb">
+      <view class="hero-orb-inner"></view>
     </view>
-
-    <view wx:if="{{addingTopic}}" class="custom-row">
-      <input
-        class="custom-input"
-        placeholder="输入想聊的话题"
-        value="{{customTitle}}"
-        bindinput="onCustomInput"
-        bindconfirm="submitCustomTopic"
-      />
-      <view class="custom-ok" bindtap="submitCustomTopic">确定</view>
-    </view>
+    <text class="hero-title">{{currentLangName}}</text>
+    <text class="hero-level">Level {{selectedLevel}}</text>
   </view>
 
   <!-- Bottom CTA Block -->

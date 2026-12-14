@@ -10,12 +10,8 @@ Page({
     currentLevels: [],
     progress: { current_level: 1, completed_slots: 0, slots_per_level: 3, exam_ready: false },
     selectedLevel: 1,
-    scenarios: [],
-    selectedScenarioId: '',
     stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
     practiceMode: 'ai',
-    addingTopic: false,
-    customTitle: '',
     starting: false,
     levelDrawerOpen: false,
     settingsOpen: false,
@@ -64,8 +60,6 @@ Page({
     const activeLang = languages[langIndex] || languages[0]
     const curLevel = (data.progress && data.progress.current_level) || 1
     const nextLevel = this.data.selectedLevel > curLevel ? curLevel : this.data.selectedLevel
-    const scenarios = data.scenarios || []
-    const hasSelected = scenarios.some((s) => s.id === this.data.selectedScenarioId)
 
     this.setData({
       language: data.language,
@@ -76,8 +70,6 @@ Page({
       currentLevels: activeLang ? activeLang.levels : [],
       progress: data.progress || this.data.progress,
       selectedLevel: nextLevel || 1,
-      scenarios,
-      selectedScenarioId: hasSelected ? this.data.selectedScenarioId : (scenarios[0] ? scenarios[0].id : ''),
       stats: data.stats || this.data.stats,
     })
   },
@@ -116,34 +108,6 @@ Page({
     this.setData({ selectedLevel: lv, levelDrawerOpen: false })
   },
 
-  selectScenario(e) {
-    this.setData({ selectedScenarioId: e.currentTarget.dataset.id })
-  },
-
-  toggleAddTopic() {
-    this.setData({ addingTopic: !this.data.addingTopic })
-  },
-
-  onCustomInput(e) {
-    this.setData({ customTitle: e.detail.value })
-  },
-
-  async submitCustomTopic() {
-    const title = this.data.customTitle.trim()
-    if (!title) return
-    try {
-      const created = await api.createScenario({
-        title,
-        language: this.data.language,
-        level: this.data.selectedLevel,
-      })
-      this.setData({ customTitle: '', addingTopic: false, selectedScenarioId: created.id })
-      await this.loadHome(this.data.language)
-    } catch (err) {
-      wx.showToast({ title: err.message || '创建失败', icon: 'none' })
-    }
-  },
-
   setMode(e) {
     this.setData({ practiceMode: e.currentTarget.dataset.mode })
   },
@@ -171,7 +135,7 @@ Page({
       const session = await api.createSession({
         language: this.data.language,
         level,
-        scenario_id: mode === 'exam' ? null : this.data.selectedScenarioId,
+        scenario_id: null,
         mode,
       })
       const q = `session_id=${session.session_id}&title=${encodeURIComponent(session.scenario_title)}&level=${session.level}&mode=${session.mode}&language=${session.language}`

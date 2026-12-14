@@ -11,7 +11,7 @@ function formatDuration(sec) {
 Page({
   data: {
     sessionId: '',
-    title: '自由聊',
+    title: '新对话',
     level: 1,
     isExam: false,
     phase: 'thinking',
@@ -40,7 +40,7 @@ Page({
 
     this.setData({
       sessionId: options.session_id || '',
-      title: decodeURIComponent(options.title || '自由聊'),
+      title: decodeURIComponent(options.title || '新对话'),
       level: Number(options.level || 1),
       isExam,
       showSubtitle: Boolean(prefs.autoSubtitle && !isExam),
@@ -141,6 +141,10 @@ Page({
           if (ev.text) patch.lastSentence = ev.text
           if (ev.turn_index !== undefined && ev.turn_index !== null) patch.lastTurnIndex = ev.turn_index
           this.setData(patch)
+        } else if (ev.type === 'session_meta') {
+          if (ev.scenario_title) {
+            this.setData({ title: ev.scenario_title })
+          }
         } else if (ev.type === 'reconnected') {
           this.setData({
             lastSentence: ev.last_text || this.data.lastSentence,

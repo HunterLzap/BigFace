@@ -6,6 +6,7 @@ export type ServerEvent =
   | { type: 'transcript_delta'; turn_index: number; delta: string }
   | { type: 'user_transcript'; turn_index: number; text: string }
   | { type: 'turn_done'; turn_index: number; text: string }
+  | { type: 'session_meta'; scenario_title: string }
   | { type: 'reconnected'; last_turn_index: number | null; last_text: string }
   | { type: 'call_ended'; session_id: string }
   | { type: 'error'; message: string }

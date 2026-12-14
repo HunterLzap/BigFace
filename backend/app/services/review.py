@@ -58,6 +58,7 @@ def _build_review_messages(
         f"Current level: L{lvl.level} ({lvl.cefr}). Target upgrade phrasing: L{lvl.level}-{next_lvl.cefr} (only half a step up, natural and practical, never obscure).\n"
         "Output ONLY valid JSON with this exact schema:\n"
         "{\n"
+        '  "topic_title_zh": "本次实际沟通的简短中文主题名（4到10字，如：咖啡店点单、旅行问路）",\n'
         '  "summary_zh": "一句话中文总评（肯定亮点 + 一个最核心的改进方向，不超过45字）",\n'
         '  "highlights": [\n'
         "    {\n"
@@ -69,8 +70,9 @@ def _build_review_messages(
         "  ]\n"
         "}\n"
         "Rules:\n"
-        "- Pick ONLY the 3 to 5 highest-value learner turns to improve (if fewer turns exist, pick what is genuinely useful).\n"
-        "- If the learner mixed in Chinese when stuck, definitely include that turn with the natural target-language expression.\n"
+        "- IGNORE opening Chinese setup turns where the learner is just choosing or confirming the conversation topic with the assistant (e.g. '我想聊点咖啡', '是的'). Do NOT include those setup turns in highlights.\n"
+        "- For the actual target-language practice turns, include EVERY learner turn that has a grammar error, unnatural phrasing, or mixed-in Chinese when stuck (up to 8 turns), always using the exact turn_index.\n"
+        "- Skip turns that are already completely natural.\n"
         "- Never invent turns that did not happen."
         f"{exam_block}"
     )
@@ -162,8 +164,13 @@ async def generate_or_get_review(
                 "highlights": [],
             }
 
-        highlights = (review_data.get("highlights") or [])[:5]
+        highlights = (review_data.get("highlights") or [])[:8]
         review_data["highlights"] = highlights
+
+        inferred_topic = (review_data.get("topic_title_zh") or "").strip()[:24]
+        new_scenario_title = session["scenario_title"]
+        if inferred_topic and session["mode"] != "exam" and new_scenario_title in ("新对话", "自由聊", ""):
+            new_scenario_title = inferred_topic
 
         exam_passed: int | None = None
         if session["mode"] == "exam":
@@ -178,6 +185,7 @@ async def generate_or_get_review(
             """
             UPDATE sessions
             SET status = 'completed',
+                scenario_title = ?,
                 ended_at = COALESCE(ended_at, datetime('now')),
                 review_json = ?,
                 exam_passed = ?,
@@ -187,6 +195,7 @@ async def generate_or_get_review(
             WHERE id = ?
             """,
             (
+                new_scenario_title,
                 json.dumps(review_data, ensure_ascii=False),
                 exam_passed,
                 usage.prompt_tokens,

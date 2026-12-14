@@ -61,61 +61,39 @@
 .main-area {
   margin: auto 0;
   padding: 40rpx 0;
-}
-.title {
-  display: block;
-  text-align: center;
-  font-size: 52rpx;
-  font-weight: 800;
-  color: #1F2937;
-}
-.pills-wrap {
-  margin-top: 52rpx;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
-  gap: 24rpx 20rpx;
 }
-.topic-pill {
-  background: #FFFFFF;
-  color: #4B5563;
-  padding: 20rpx 38rpx;
+.hero-orb {
+  width: 220rpx;
+  height: 220rpx;
   border-radius: 999rpx;
-  font-size: 28rpx;
-  font-weight: 600;
-  box-shadow: 0 4rpx 14rpx rgba(0, 0, 0, 0.04);
-}
-.topic-pill-active {
-  background: #1F2937;
-  color: #FFFFFF;
-}
-.topic-pill-add {
-  background: #ECEEE9;
-  color: #4B5563;
-}
-.custom-row {
-  margin-top: 32rpx;
-  display: flex;
-  gap: 16rpx;
-}
-.custom-input {
-  flex: 1;
-  height: 84rpx;
-  line-height: 84rpx;
-  background: #FFFFFF;
-  border-radius: 28rpx;
-  padding: 0 28rpx;
-  font-size: 28rpx;
-}
-.custom-ok {
-  background: #1F2937;
-  color: #FFFFFF;
-  border-radius: 28rpx;
-  padding: 0 32rpx;
+  background: rgba(88, 204, 2, 0.12);
   display: flex;
   align-items: center;
-  font-size: 26rpx;
+  justify-content: center;
+  margin-bottom: 44rpx;
+}
+.hero-orb-inner {
+  width: 140rpx;
+  height: 140rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(145deg, #6CE00B, #46A302);
+  box-shadow: 0 18rpx 40rpx rgba(88, 204, 2, 0.28);
+}
+.hero-title {
+  font-size: 56rpx;
+  font-weight: 800;
+  color: #1F2937;
+  letter-spacing: -1rpx;
+}
+.hero-level {
+  margin-top: 12rpx;
+  font-size: 28rpx;
   font-weight: 700;
+  color: #58CC02;
 }
 .cta-block {
   padding-bottom: 16rpx;

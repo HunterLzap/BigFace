@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     mode TEXT NOT NULL DEFAULT 'practice',
     engine_type TEXT NOT NULL DEFAULT 'cascaded',
     status TEXT NOT NULL DEFAULT 'active',
+    setup_stage TEXT NOT NULL DEFAULT 'active',
+    scenario_prompt TEXT,
     exam_passed INTEGER,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +164,8 @@ async def init_db(db_path: str | None = None) -> None:
         # Safe in-place migration for existing cloud SQLite DBs
         await _safe_add_column(conn, "scenarios", "user_id TEXT")
         await _safe_add_column(conn, "sessions", "user_id TEXT NOT NULL DEFAULT 'default'")
+        await _safe_add_column(conn, "sessions", "setup_stage TEXT NOT NULL DEFAULT 'active'")
+        await _safe_add_column(conn, "sessions", "scenario_prompt TEXT")
         await _safe_add_column(conn, "drill_mistakes", "user_id TEXT NOT NULL DEFAULT 'default'")
 
         for lang_code in LANGUAGES:

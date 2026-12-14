@@ -7,22 +7,35 @@
   <view wx:if="{{loading}}" class="empty">加载中...</view>
 
   <view wx:elif="{{tab === 'sessions'}}">
-    <view wx:if="{{!sessions.length}}" class="empty">还没有对话记录</view>
-    <view
-      wx:for="{{sessions}}"
-      wx:key="id"
-      class="card item-card"
-      data-id="{{item.id}}"
-      bindtap="openReview"
-    >
-      <view class="row-top">
-        <view class="title-group">
-          <text class="item-title">{{item.scenario_title}}</text>
-          <text class="lv-tag">L{{item.level}}</text>
+    <view wx:if="{{!timelineGroups.length}}" class="empty">还没有对话记录</view>
+    <view wx:for="{{timelineGroups}}" wx:key="dateKey" class="day-group">
+      <text class="day-label">{{item.dateLabel}}</text>
+      <view class="timeline-list">
+        <view
+          wx:for="{{item.items}}"
+          wx:for-item="s"
+          wx:key="id"
+          class="timeline-row"
+          data-id="{{s.id}}"
+          bindtap="openReview"
+        >
+          <view class="timeline-axis">
+            <view class="axis-dot"></view>
+            <view class="axis-line"></view>
+          </view>
+          <view class="card timeline-card">
+            <view class="row-meta">
+              <text class="time-text">{{s.timeText}}</text>
+              <view class="meta-right">
+                <text class="lv-tag">L{{s.level}}</text>
+                <text class="muted">{{s.user_turns}} 句</text>
+              </view>
+            </view>
+            <text class="item-title">{{s.scenario_title}}</text>
+            <text wx:if="{{s.summary_zh}}" class="summary">{{s.summary_zh}}</text>
+          </view>
         </view>
-        <text class="muted">{{item.user_turns}} 句</text>
       </view>
-      <text wx:if="{{item.summary_zh}}" class="summary">{{item.summary_zh}}</text>
     </view>
   </view>
 

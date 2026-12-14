@@ -49,7 +49,6 @@ function LearnerApp() {
 
   const [language, setLanguage] = useState('en')
   const [selectedLevel, setSelectedLevel] = useState(1)
-  const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null)
   const [practiceMode, setPracticeMode] = useState<'ai' | 'drill'>('ai')
   const [homeData, setHomeData] = useState<HomeData | null>(null)
   const [starting, setStarting] = useState(false)
@@ -82,10 +81,6 @@ function LearnerApp() {
     setHomeData(data)
     const curLevel = data.progress?.current_level || 1
     setSelectedLevel((prev) => (prev > curLevel ? curLevel : prev))
-    setSelectedScenarioId((prev) => {
-      if (prev && data.scenarios.some((s) => s.id === prev)) return prev
-      return data.scenarios[0]?.id || null
-    })
   }, [])
 
   useEffect(() => {
@@ -143,16 +138,9 @@ function LearnerApp() {
     const data = await api.getHome(code)
     setHomeData(data)
     setSelectedLevel(data.progress?.current_level || 1)
-    setSelectedScenarioId(data.scenarios[0]?.id || null)
   }
 
-  const handleAddCustomTopic = async (title: string) => {
-    const created = await api.createScenario({ title, language, level: selectedLevel })
-    await loadHome(language)
-    setSelectedScenarioId(created.id)
-  }
-
-  const handleStartCall = async (override?: { level?: number; mode?: 'practice' | 'exam'; scenarioId?: string | null }) => {
+  const handleStartCall = async (override?: { level?: number; mode?: 'practice' | 'exam' }) => {
     // Unlock iOS Web Audio synchronously on click!
     audioPlayerRef.current?.unlock()
     if (!override?.mode && practiceMode === 'drill') {
@@ -163,11 +151,10 @@ function LearnerApp() {
     try {
       const mode = override?.mode || 'practice'
       const level = override?.level ?? selectedLevel
-      const scenarioId = mode === 'exam' ? null : (override?.scenarioId ?? selectedScenarioId)
       const session = await api.createSession({
         language,
         level,
-        scenario_id: scenarioId,
+        scenario_id: null,
         mode,
       })
       setLevelDrawerOpen(false)
@@ -181,7 +168,6 @@ function LearnerApp() {
     await handleStartCall({
       level: prev.level,
       mode: prev.mode,
-      scenarioId: selectedScenarioId,
     })
   }
 
@@ -253,14 +239,11 @@ function LearnerApp() {
         <HomePage
           data={homeData}
           selectedLevel={selectedLevel}
-          selectedScenarioId={selectedScenarioId}
           practiceMode={practiceMode}
           onChangePracticeMode={setPracticeMode}
-          onSelectScenario={setSelectedScenarioId}
           onOpenLevelDrawer={() => setLevelDrawerOpen(true)}
           onOpenHistory={() => setScreen({ name: 'history' })}
           onOpenSettings={() => setSettingsOpen(true)}
-          onAddCustomTopic={handleAddCustomTopic}
           onStartCall={() => handleStartCall()}
           starting={starting}
         />

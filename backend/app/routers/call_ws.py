@@ -8,9 +8,124 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from ..auth import resolve_ws_user
 from ..db import get_db, load_runtime_config
 from ..engines import build_voice_engine
-from ..levels import build_system_prompt, get_opening_line
+from ..engines.cascaded import CascadedEngine
+from ..levels import LANGUAGES, build_system_prompt, get_opening_line
+from ..providers.base import LLMProvider, TokenUsage
 
 router = APIRouter(tags=["call"])
+
+TOPIC_ASK_OPENING_ZH = "今天想要沟通什么？"
+
+
+def _extract_json_obj(raw_text: str) -> dict:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3:
+            text = "\n".join(lines[1:-1]).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        text = text[start : end + 1]
+    return json.loads(text)
+
+
+async def _propose_topic(
+    llm: LLMProvider,
+    user_text: str,
+    language_code: str,
+    level: int,
+) -> tuple[str, str, str, TokenUsage]:
+    lang = LANGUAGES.get(language_code, LANGUAGES["en"])
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                f"You help a Chinese learner set up a {lang.name} ({lang.native_name}) L{level} speaking practice scenario.\n"
+                "Based on what the learner wants to talk about, output ONLY valid JSON:\n"
+                "{\n"
+                '  "topic_title": "简短中文主题名（4到10个字，如：咖啡店点单、酒店办理入住、面试自我介绍）",\n'
+                '  "scenario_prompt": "One concise English sentence describing the roleplay scenario and your role as the speaking partner.",\n'
+                '  "confirm_zh": "一句自然亲切的中文确认，简述你要扮演的场景并向用户确认是否想体验这个场景（不超过40字）"\n'
+                "}"
+            ),
+        },
+        {"role": "user", "content": user_text},
+    ]
+    raw, usage = await llm.complete(messages, temperature=0.3, max_tokens=260, json_mode=True)
+    try:
+        data = _extract_json_obj(raw)
+        title = (data.get("topic_title") or "").strip()[:24] or user_text.strip()[:12] or "自由对话"
+        prompt = (data.get("scenario_prompt") or "").strip() or f"Have a natural roleplay conversation about: {title}."
+        confirm_zh = (data.get("confirm_zh") or "").strip() or f"好的，你是想体验「{title}」这个场景，由我陪你用{lang.name}练习吗？"
+        return title, prompt, confirm_zh, usage
+    except Exception:
+        title = user_text.strip()[:12] or "自由对话"
+        prompt = f"Have a natural roleplay conversation about: {user_text.strip()}."
+        confirm_zh = f"好的，你是想体验「{title}」这个场景，由我陪你用{lang.name}练习吗？"
+        return title, prompt, confirm_zh, usage
+
+
+async def _confirm_or_revise_topic(
+    llm: LLMProvider,
+    user_text: str,
+    current_title: str,
+    current_prompt: str,
+    language_code: str,
+    level: int,
+) -> tuple[bool, str, str, str, TokenUsage]:
+    lang = LANGUAGES.get(language_code, LANGUAGES["en"])
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                f"You just asked the learner in Chinese to confirm practicing the {lang.name} (L{level}) scenario:\n"
+                f"Title: {current_title}\n"
+                f"Scenario: {current_prompt}\n"
+                "Decide whether the learner is confirming to start (e.g. 是的/对/好的/可以/开始吧/yes/ok) "
+                "or wants to change/adjust the topic.\n"
+                "Output ONLY valid JSON:\n"
+                "{\n"
+                '  "confirmed": true or false,\n'
+                '  "topic_title": "若修改则返回新的4到10字中文主题名，否则保持原标题",\n'
+                '  "scenario_prompt": "Updated concise English scenario prompt if revised, otherwise keep original",\n'
+                '  "confirm_zh": "仅当 confirmed 为 false 时，用一句自然简短的中文再次向用户确认调整后的场景（不超过40字）；confirmed 为 true 时留空"\n'
+                "}"
+            ),
+        },
+        {"role": "user", "content": user_text},
+    ]
+    raw, usage = await llm.complete(messages, temperature=0.2, max_tokens=260, json_mode=True)
+    try:
+        data = _extract_json_obj(raw)
+        confirmed = bool(data.get("confirmed"))
+        title = (data.get("topic_title") or "").strip()[:24] or current_title
+        prompt = (data.get("scenario_prompt") or "").strip() or current_prompt
+        confirm_zh = (data.get("confirm_zh") or "").strip() or f"明白了，那我们换成「{title}」这个场景，可以吗？"
+        return confirmed, title, prompt, confirm_zh, usage
+    except Exception:
+        return True, current_title, current_prompt, "", usage
+
+
+async def _update_session_topic(
+    session_id: str,
+    scenario_title: str,
+    scenario_prompt: str,
+    setup_stage: str,
+) -> None:
+    conn = await get_db()
+    try:
+        await conn.execute(
+            """
+            UPDATE sessions
+            SET scenario_title = ?, scenario_prompt = ?, setup_stage = ?
+            WHERE id = ?
+            """,
+            (scenario_title, scenario_prompt, setup_stage, session_id),
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
 
 
 async def _load_session_context(session_id: str) -> tuple[dict, str, str | None, list[dict]]:
@@ -21,7 +136,7 @@ async def _load_session_context(session_id: str) -> tuple[dict, str, str | None,
         if not session:
             raise KeyError("会话不存在")
 
-        scenario_prompt = f"Have a natural conversation about: {session['scenario_title']}."
+        scenario_prompt = session["scenario_prompt"] or f"Have a natural conversation about: {session['scenario_title']}."
         preset_opening: str | None = None
         if session["scenario_id"]:
             scur = await conn.execute(
@@ -111,6 +226,8 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     cfg = await load_runtime_config()
     client_voice = (websocket.query_params.get("voice") or "").strip()
     engine = build_voice_engine(cfg)
+    setup_stage: str = session.get("setup_stage") or "active"
+    scenario_title: str = session["scenario_title"]
     system_prompt = build_system_prompt(
         language_code=session["language"],
         level=session["level"],
@@ -122,39 +239,66 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     ]
     next_turn_index = (turns[-1]["turn_index"] + 1) if turns else 0
 
-    # Send opening greeting on fresh session, or restore latest assistant sentence on reconnect
-    if not turns:
-        opening_text = get_opening_line(
-            language_code=session["language"],
-            level=session["level"],
-            scenario_title=session["scenario_title"],
-            mode=session["mode"],
-            preset_opening=preset_opening,
-        )
+    async def send_chinese_assistant_turn(text: str, tts_engine) -> None:
+        nonlocal next_turn_index
         turn_idx = next_turn_index
         next_turn_index += 1
-        await _save_turn(session_id, turn_idx, "assistant", opening_text)
-        history.append({"role": "assistant", "content": opening_text})
-
+        await _save_turn(session_id, turn_idx, "assistant", text)
         await websocket.send_json(
-            {"type": "assistant_turn_start", "turn_index": turn_idx, "text": opening_text}
+            {"type": "assistant_turn_start", "turn_index": turn_idx, "text": text}
         )
         try:
             await websocket.send_json({"type": "state", "state": "speaking"})
-            audio = await engine.synthesize_opening(
-                opening_text=opening_text,
-                language=session["language"],
+            audio = await tts_engine.synthesize_opening(
+                opening_text=text,
+                language="zh",
                 level=session["level"],
                 voice_override=client_voice or cfg.tts_voice,
             )
             if audio:
                 await websocket.send_bytes(audio)
         except Exception as exc:
-            await websocket.send_json({"type": "error", "message": f"开场语音合成失败: {exc}"})
-        await websocket.send_json({"type": "turn_done", "turn_index": turn_idx, "text": opening_text})
+            await websocket.send_json({"type": "error", "message": f"语音合成失败: {exc}"})
+        await websocket.send_json({"type": "turn_done", "turn_index": turn_idx, "text": text})
         await websocket.send_json({"type": "state", "state": "idle"})
+
+    # Send opening greeting on fresh session, or restore latest assistant sentence on reconnect
+    if not turns:
+        if setup_stage == "ask_topic":
+            await send_chinese_assistant_turn(TOPIC_ASK_OPENING_ZH, engine)
+        else:
+            opening_text = get_opening_line(
+                language_code=session["language"],
+                level=session["level"],
+                scenario_title=scenario_title,
+                mode=session["mode"],
+                preset_opening=preset_opening,
+            )
+            turn_idx = next_turn_index
+            next_turn_index += 1
+            await _save_turn(session_id, turn_idx, "assistant", opening_text)
+            history.append({"role": "assistant", "content": opening_text})
+
+            await websocket.send_json(
+                {"type": "assistant_turn_start", "turn_index": turn_idx, "text": opening_text}
+            )
+            try:
+                await websocket.send_json({"type": "state", "state": "speaking"})
+                audio = await engine.synthesize_opening(
+                    opening_text=opening_text,
+                    language=session["language"],
+                    level=session["level"],
+                    voice_override=client_voice or cfg.tts_voice,
+                )
+                if audio:
+                    await websocket.send_bytes(audio)
+            except Exception as exc:
+                await websocket.send_json({"type": "error", "message": f"开场语音合成失败: {exc}"})
+            await websocket.send_json({"type": "turn_done", "turn_index": turn_idx, "text": opening_text})
+            await websocket.send_json({"type": "state", "state": "idle"})
     else:
         last_assistant = next((t for t in reversed(turns) if t["role"] == "assistant"), None)
+        await websocket.send_json({"type": "session_meta", "scenario_title": scenario_title})
         await websocket.send_json(
             {
                 "type": "reconnected",
@@ -168,7 +312,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     active_task: asyncio.Task | None = None
 
     async def run_turn(audio_bytes: bytes | None, mime_type: str, text_input: str | None) -> None:
-        nonlocal next_turn_index
+        nonlocal next_turn_index, setup_stage, scenario_title, scenario_prompt, system_prompt
         user_turn_index: int | None = None
         assistant_turn_index: int | None = None
         reply_acc = ""
@@ -178,7 +322,95 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
         live_engine = build_voice_engine(live_cfg)
 
         try:
-            if audio_bytes is not None:
+            # Two-stage Chinese topic negotiation before switching to target language
+            if setup_stage in ("ask_topic", "confirm_topic") and isinstance(live_engine, CascadedEngine):
+                await websocket.send_json({"type": "state", "state": "thinking"})
+                if audio_bytes is not None:
+                    user_text = await live_engine.asr.transcribe(audio_bytes, mime_type, language="zh")
+                    if not user_text:
+                        await websocket.send_json({"type": "error", "message": "没有听清，请再说一次"})
+                        await websocket.send_json({"type": "state", "state": "idle"})
+                        return
+                else:
+                    user_text = (text_input or "").strip()
+                    if not user_text:
+                        await websocket.send_json({"type": "state", "state": "idle"})
+                        return
+
+                user_turn_index = next_turn_index
+                next_turn_index += 1
+                await _save_turn(session_id, user_turn_index, "user", user_text)
+                await websocket.send_json(
+                    {"type": "user_transcript", "turn_index": user_turn_index, "text": user_text}
+                )
+
+                if setup_stage == "ask_topic":
+                    new_title, new_prompt, confirm_zh, usage = await _propose_topic(
+                        live_engine.llm, user_text, session["language"], session["level"]
+                    )
+                    await _add_session_usage(
+                        session_id, usage.prompt_tokens, usage.cached_tokens, usage.completion_tokens
+                    )
+                    scenario_title = new_title
+                    scenario_prompt = new_prompt
+                    setup_stage = "confirm_topic"
+                    await _update_session_topic(session_id, scenario_title, scenario_prompt, setup_stage)
+                    await websocket.send_json({"type": "session_meta", "scenario_title": scenario_title})
+                    await send_chinese_assistant_turn(confirm_zh, live_engine)
+                    return
+
+                # setup_stage == "confirm_topic"
+                confirmed, new_title, new_prompt, confirm_zh, usage = await _confirm_or_revise_topic(
+                    live_engine.llm,
+                    user_text,
+                    scenario_title,
+                    scenario_prompt,
+                    session["language"],
+                    session["level"],
+                )
+                await _add_session_usage(
+                    session_id, usage.prompt_tokens, usage.cached_tokens, usage.completion_tokens
+                )
+                scenario_title = new_title
+                scenario_prompt = new_prompt
+                if not confirmed:
+                    await _update_session_topic(session_id, scenario_title, scenario_prompt, "confirm_topic")
+                    await websocket.send_json({"type": "session_meta", "scenario_title": scenario_title})
+                    await send_chinese_assistant_turn(confirm_zh, live_engine)
+                    return
+
+                # Confirmed -> transition to target-language roleplay immediately
+                setup_stage = "active"
+                await _update_session_topic(session_id, scenario_title, scenario_prompt, "active")
+                await websocket.send_json({"type": "session_meta", "scenario_title": scenario_title})
+                system_prompt = build_system_prompt(
+                    language_code=session["language"],
+                    level=session["level"],
+                    scenario_prompt=scenario_prompt,
+                    mode=session["mode"],
+                )
+                # Start clean target-language history so Chinese negotiation doesn't leak into target-language turns
+                history.clear()
+                lang = LANGUAGES.get(session["language"], LANGUAGES["en"])
+                start_directive = (
+                    f"The learner confirmed the scenario ({scenario_title}: {scenario_prompt}). "
+                    f"Begin the roleplay right now in {lang.native_name} with a warm, natural opening "
+                    f"and guide the learner into the conversation."
+                )
+                assistant_turn_index = next_turn_index
+                next_turn_index += 1
+                await websocket.send_json(
+                    {"type": "assistant_turn_start", "turn_index": assistant_turn_index, "text": ""}
+                )
+                stream = live_engine._stream_llm_and_tts(
+                    user_text=start_directive,
+                    system_prompt=system_prompt,
+                    history=[],
+                    language=session["language"],
+                    level=session["level"],
+                    voice_override=client_voice or live_cfg.tts_voice,
+                )
+            elif audio_bytes is not None:
                 stream = live_engine.process_user_audio(
                     audio_bytes=audio_bytes,
                     mime_type=mime_type,
@@ -272,12 +504,11 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                         continue
                     if active_task and not active_task.done():
                         active_task.cancel()
+                    setup_stage = "ask_topic"
+                    await _update_session_topic(session_id, scenario_title, scenario_prompt, "ask_topic")
+                    live_cfg = await load_runtime_config()
                     active_task = asyncio.create_task(
-                        run_turn(
-                            None,
-                            "",
-                            "Let's switch to a completely different, fun everyday topic. Ask me a fresh opening question!",
-                        )
+                        send_chinese_assistant_turn("好的，接下来想聊什么新主题？", build_voice_engine(live_cfg))
                     )
                 elif mtype == "interrupt":
                     if active_task and not active_task.done():

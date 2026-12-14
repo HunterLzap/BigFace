@@ -6,7 +6,6 @@ Page({
     error: '',
     review: null,
     turns: [],
-    showTranscript: false,
   },
 
   async onLoad(options) {
@@ -17,14 +16,38 @@ Page({
     }
     try {
       const detail = await api.getSession(sessionId)
-      wx.setNavigationBarTitle({ title: detail.session.scenario_title || '复盘' })
       let review = detail.session.review
       if (!review) {
         const res = await api.getOrCreateReview(sessionId)
         review = res.review
       }
+
+      const title =
+        (detail.session.scenario_title && !['新对话', '自由聊'].includes(detail.session.scenario_title)
+          ? detail.session.scenario_title
+          : (review && review.topic_title_zh)) || detail.session.scenario_title || '复盘'
+      wx.setNavigationBarTitle({ title })
+
+      const hlMap = {}
+      if (review && Array.isArray(review.highlights)) {
+        for (const h of review.highlights) {
+          if (h && h.turn_index !== undefined && h.turn_index !== null) {
+            hlMap[Number(h.turn_index)] = h
+          }
+        }
+      }
+
+      const turns = (detail.turns || []).map((t) => {
+        const corr = t.role === 'user' ? (t.correction || hlMap[Number(t.turn_index)] || null) : null
+        return {
+          ...t,
+          correction: corr,
+          expanded: false,
+        }
+      })
+
       this.setData({
-        turns: detail.turns || [],
+        turns,
         review,
         loading: false,
       })
@@ -33,8 +56,10 @@ Page({
     }
   },
 
-  toggleTranscript() {
-    this.setData({ showTranscript: !this.data.showTranscript })
+  toggleCorrection(e) {
+    const idx = Number(e.currentTarget.dataset.index)
+    const key = `turns[${idx}].expanded`
+    this.setData({ [key]: !this.data.turns[idx].expanded })
   },
 
   goHome() {

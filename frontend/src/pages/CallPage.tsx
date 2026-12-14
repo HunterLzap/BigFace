@@ -22,6 +22,7 @@ function formatDuration(sec: number): string {
 
 export function CallPage({ session, audioPlayer, autoSubtitle, voiceOverride, onCallEnded }: CallPageProps) {
   const [phase, setPhase] = useState<OrbPhase>('thinking')
+  const [title, setTitle] = useState(session.scenario_title)
   const [audioLevel, setAudioLevel] = useState(0)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [connected, setConnected] = useState(false)
@@ -108,6 +109,8 @@ export function CallPage({ session, audioPlayer, autoSubtitle, voiceOverride, on
           if (ev.turn_index !== undefined && ev.turn_index !== null) {
             setLastTurnIndex(ev.turn_index)
           }
+        } else if (ev.type === 'session_meta') {
+          if (ev.scenario_title) setTitle(ev.scenario_title)
         } else if (ev.type === 'reconnected') {
           if (ev.last_text) setLastSentence(ev.last_text)
           if (ev.last_turn_index !== null) setLastTurnIndex(ev.last_turn_index)
@@ -266,7 +269,7 @@ export function CallPage({ session, audioPlayer, autoSubtitle, voiceOverride, on
       {/* Minimal header */}
       <header className="flex items-center justify-between pt-2">
         <div className="flex items-center gap-2">
-          <span className="text-base font-bold text-[#1F2937]">{session.scenario_title}</span>
+          <span className="text-base font-bold text-[#1F2937]">{title}</span>
           <span className="rounded-full bg-[#ECEEE9] px-2.5 py-0.5 text-xs font-bold text-[#4B5563]">
             L{session.level}
           </span>

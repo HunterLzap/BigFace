@@ -10,36 +10,46 @@
   </view>
 
   <view wx:else class="content">
-    <view wx:if="{{review.exam}}" class="exam-card {{review.exam.passed ? 'exam-pass' : 'exam-fail'}}">
-      <view class="exam-top">
-        <text class="exam-title">{{review.exam.passed ? '考核通过' : '差一点'}}</text>
-        <text class="exam-score">{{review.exam.overall_score}}</text>
-      </view>
-      <text wx:if="{{review.exam.verdict_zh}}" class="exam-verdict">{{review.exam.verdict_zh}}</text>
-    </view>
-
-    <text wx:if="{{review.summary_zh}}" class="summary">{{review.summary_zh}}</text>
-
-    <view wx:for="{{review.highlights}}" wx:key="index" class="card hl-card">
-      <text class="orig">{{item.original}}</text>
-      <text class="better">{{item.better}}</text>
-      <text wx:if="{{item.reason_zh}}" class="reason">{{item.reason_zh}}</text>
-    </view>
-
-    <view wx:if="{{turns.length}}" class="transcript-box">
-      <view class="card toggle-row" bindtap="toggleTranscript">
-        <text class="toggle-title">完整对话 ({{turns.length}})</text>
-        <text class="muted">{{showTranscript ? '收起' : '展开'}}</text>
-      </view>
-      <view wx:if="{{showTranscript}}" class="turns-list">
-        <view
-          wx:for="{{turns}}"
-          wx:key="turn_index"
-          class="turn-bubble {{item.role === 'user' ? 'turn-user' : 'turn-ai'}}"
-        >
+    <!-- Full transcript expanded by default -->
+    <view wx:if="{{turns.length}}" class="turns-list">
+      <view wx:for="{{turns}}" wx:key="turn_index" class="turn-item {{item.role === 'user' ? 'turn-item-user' : 'turn-item-ai'}}">
+        <view class="turn-bubble {{item.role === 'user' ? 'turn-user' : 'turn-ai'}}">
           <text class="turn-txt">{{item.transcript}}</text>
           <text wx:if="{{item.translation_zh}}" class="turn-zh">{{item.translation_zh}}</text>
         </view>
+
+        <!-- Separate collapsible phrasing optimization below user's original bubble -->
+        <view
+          wx:if="{{item.role === 'user' && item.correction}}"
+          class="correction-box"
+          data-index="{{index}}"
+          bindtap="toggleCorrection"
+        >
+          <view class="corr-head">
+            <text class="corr-label">表达优化</text>
+            <text class="corr-arrow">{{item.expanded ? '▴' : '▾'}}</text>
+          </view>
+          <view wx:if="{{item.expanded}}" class="corr-body">
+            <text class="corr-better">{{item.correction.better}}</text>
+            <text wx:if="{{item.correction.reason_zh}}" class="corr-reason">{{item.correction.reason_zh}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- Overall evaluation placed at the bottom -->
+    <view wx:if="{{review && (review.exam || review.summary_zh)}}" class="overall-section">
+      <view wx:if="{{review.exam}}" class="exam-card {{review.exam.passed ? 'exam-pass' : 'exam-fail'}}">
+        <view class="exam-top">
+          <text class="exam-title">{{review.exam.passed ? '考核通过' : '差一点'}}</text>
+          <text class="exam-score">{{review.exam.overall_score}}</text>
+        </view>
+        <text wx:if="{{review.exam.verdict_zh}}" class="exam-verdict">{{review.exam.verdict_zh}}</text>
+      </view>
+
+      <view wx:if="{{review.summary_zh}}" class="card summary-card">
+        <text class="summary-title">整体评价</text>
+        <text class="summary">{{review.summary_zh}}</text>
       </view>
     </view>
 
