@@ -1,0 +1,416 @@
+{
+  "name": "BigFace 口语聊天话题库（topic_bank）",
+  "schema_version": 1,
+  "generated_at": "2026-12-20",
+  "generator": "混元 hy4-flash（仅经小程序成长计划允许来源调用）",
+  "total_topics": 1594,
+  "per_cell_target": 300,
+  "target_total": 18000,
+  "complete": false,
+  "languages": [
+    {
+      "code": "en",
+      "name": "英语",
+      "native_name": "English",
+      "exam_refs": {
+        "1": "零基础日常",
+        "2": "旅行与生活",
+        "3": "英语四级",
+        "4": "英语六级 / 雅思 6.5",
+        "5": "雅思 7.5",
+        "6": "母语实战"
+      }
+    },
+    {
+      "code": "ja",
+      "name": "日语",
+      "native_name": "日本語",
+      "exam_refs": {
+        "1": "JLPT N5",
+        "2": "JLPT N4",
+        "3": "JLPT N3",
+        "4": "JLPT N2",
+        "5": "JLPT N1",
+        "6": "母语实战"
+      }
+    },
+    {
+      "code": "ko",
+      "name": "韩语",
+      "native_name": "한국어",
+      "exam_refs": {
+        "1": "TOPIK I-1",
+        "2": "TOPIK I-2",
+        "3": "TOPIK II-3",
+        "4": "TOPIK II-4",
+        "5": "TOPIK II-5",
+        "6": "TOPIK II-6"
+      }
+    },
+    {
+      "code": "fr",
+      "name": "法语",
+      "native_name": "Français",
+      "exam_refs": {
+        "1": "DELF A1",
+        "2": "DELF A2",
+        "3": "DELF B1",
+        "4": "DELF B2",
+        "5": "DALF C1",
+        "6": "DALF C2"
+      }
+    },
+    {
+      "code": "de",
+      "name": "德语",
+      "native_name": "Deutsch",
+      "exam_refs": {
+        "1": "Goethe A1",
+        "2": "Goethe A2",
+        "3": "Goethe B1",
+        "4": "Goethe B2",
+        "5": "TestDaF C1",
+        "6": "Goethe C2"
+      }
+    },
+    {
+      "code": "es",
+      "name": "西班牙语",
+      "native_name": "Español",
+      "exam_refs": {
+        "1": "DELE A1",
+        "2": "DELE A2",
+        "3": "DELE B1",
+        "4": "DELE B2",
+        "5": "DELE C1",
+        "6": "DELE C2"
+      }
+    },
+    {
+      "code": "it",
+      "name": "意大利语",
+      "native_name": "Italiano",
+      "exam_refs": {
+        "1": "CILS A1",
+        "2": "CILS A2",
+        "3": "CILS B1",
+        "4": "CILS B2",
+        "5": "CILS C1",
+        "6": "CILS C2"
+      }
+    },
+    {
+      "code": "ru",
+      "name": "俄语",
+      "native_name": "Русский",
+      "exam_refs": {
+        "1": "TORFL A1",
+        "2": "TORFL A2",
+        "3": "TORFL B1",
+        "4": "TORFL B2",
+        "5": "TORFL C1",
+        "6": "TORFL C2"
+      }
+    },
+    {
+      "code": "pt",
+      "name": "葡萄牙语",
+      "native_name": "Português",
+      "exam_refs": {
+        "1": "CAPLE A1",
+        "2": "CAPLE A2",
+        "3": "CELPE B1",
+        "4": "CELPE B2",
+        "5": "CELPE C1",
+        "6": "母语实战"
+      }
+    },
+    {
+      "code": "th",
+      "name": "泰语",
+      "native_name": "ไทย",
+      "exam_refs": {
+        "1": "入门日常",
+        "2": "旅行交流",
+        "3": "进阶沟通",
+        "4": "深度讨论",
+        "5": "流利表达",
+        "6": "母语实战"
+      }
+    }
+  ],
+  "levels": [
+    {
+      "level": 1,
+      "cefr": "A1",
+      "label": "破冰入门",
+      "dir": "level-1_破冰入门_A1",
+      "count": 799,
+      "by_language": {
+        "en": 180,
+        "ja": 160,
+        "ko": 119,
+        "fr": 160,
+        "de": 30,
+        "es": 30,
+        "it": 30,
+        "ru": 30,
+        "pt": 30,
+        "th": 30
+      }
+    },
+    {
+      "level": 2,
+      "cefr": "A2",
+      "label": "日常生活",
+      "dir": "level-2_日常生活_A2",
+      "count": 225,
+      "by_language": {
+        "en": 30,
+        "ja": 30,
+        "ko": 30,
+        "fr": 30,
+        "de": 30,
+        "es": 30,
+        "it": 30,
+        "ru": 15,
+        "pt": 0,
+        "th": 0
+      }
+    },
+    {
+      "level": 3,
+      "cefr": "B1",
+      "label": "流畅沟通",
+      "dir": "level-3_流畅沟通_B1",
+      "count": 210,
+      "by_language": {
+        "en": 30,
+        "ja": 30,
+        "ko": 30,
+        "fr": 30,
+        "de": 30,
+        "es": 30,
+        "it": 15,
+        "ru": 0,
+        "pt": 15,
+        "th": 0
+      }
+    },
+    {
+      "level": 4,
+      "cefr": "B2",
+      "label": "深度讨论",
+      "dir": "level-4_深度讨论_B2",
+      "count": 180,
+      "by_language": {
+        "en": 30,
+        "ja": 30,
+        "ko": 30,
+        "fr": 30,
+        "de": 30,
+        "es": 30,
+        "it": 0,
+        "ru": 0,
+        "pt": 0,
+        "th": 0
+      }
+    },
+    {
+      "level": 5,
+      "cefr": "C1",
+      "label": "精准表达",
+      "dir": "level-5_精准表达_C1",
+      "count": 180,
+      "by_language": {
+        "en": 30,
+        "ja": 30,
+        "ko": 30,
+        "fr": 30,
+        "de": 30,
+        "es": 30,
+        "it": 0,
+        "ru": 0,
+        "pt": 0,
+        "th": 0
+      }
+    },
+    {
+      "level": 6,
+      "cefr": "C2",
+      "label": "母语实战",
+      "dir": "level-6_母语实战_C2",
+      "count": 0,
+      "by_language": {
+        "en": 0,
+        "ja": 0,
+        "ko": 0,
+        "fr": 0,
+        "de": 0,
+        "es": 0,
+        "it": 0,
+        "ru": 0,
+        "pt": 0,
+        "th": 0
+      }
+    }
+  ],
+  "files": [
+    {
+      "path": "level-1_破冰入门_A1/en.jsonl",
+      "count": 180
+    },
+    {
+      "path": "level-1_破冰入门_A1/ja.jsonl",
+      "count": 160
+    },
+    {
+      "path": "level-1_破冰入门_A1/ko.jsonl",
+      "count": 119
+    },
+    {
+      "path": "level-1_破冰入门_A1/fr.jsonl",
+      "count": 160
+    },
+    {
+      "path": "level-1_破冰入门_A1/de.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-1_破冰入门_A1/es.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-1_破冰入门_A1/it.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-1_破冰入门_A1/ru.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-1_破冰入门_A1/pt.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-1_破冰入门_A1/th.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/en.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/ja.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/ko.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/fr.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/de.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/es.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/it.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-2_日常生活_A2/ru.jsonl",
+      "count": 15
+    },
+    {
+      "path": "level-3_流畅沟通_B1/en.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-3_流畅沟通_B1/ja.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-3_流畅沟通_B1/ko.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-3_流畅沟通_B1/fr.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-3_流畅沟通_B1/de.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-3_流畅沟通_B1/es.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-3_流畅沟通_B1/it.jsonl",
+      "count": 15
+    },
+    {
+      "path": "level-3_流畅沟通_B1/pt.jsonl",
+      "count": 15
+    },
+    {
+      "path": "level-4_深度讨论_B2/en.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-4_深度讨论_B2/ja.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-4_深度讨论_B2/ko.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-4_深度讨论_B2/fr.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-4_深度讨论_B2/de.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-4_深度讨论_B2/es.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-5_精准表达_C1/en.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-5_精准表达_C1/ja.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-5_精准表达_C1/ko.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-5_精准表达_C1/fr.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-5_精准表达_C1/de.jsonl",
+      "count": 30
+    },
+    {
+      "path": "level-5_精准表达_C1/es.jsonl",
+      "count": 30
+    }
+  ],
+  "index": "index.jsonl",
+  "index_lines": 1594,
+  "schema": "schema.json",
+  "note": "独立数据目录，不参与现有项目运行；内容为原创话题，非官方真题原文。"
+}

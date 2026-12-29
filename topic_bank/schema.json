@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BigFace Topic Pack",
+  "schema_version": 2,
+  "type": "object",
+  "required": [
+    "id",
+    "language",
+    "level",
+    "cefr",
+    "level_label",
+    "exam_ref",
+    "category",
+    "title_zh",
+    "title_target",
+    "situation_zh",
+    "opening_line",
+    "discussion_points",
+    "question_ladder",
+    "sample_answer",
+    "sample_dialogue",
+    "vocab",
+    "useful_phrases",
+    "key_sentences",
+    "stuck_lines"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ],
+      "description": "数据契约版本。缺失或 1 = v1（只要求 v1 字段集）；2 = v2（额外要求 cell_id / domain / scene / scene_4w / function / relation / task_type / exam_tags / register / spoken_check）。"
+    },
+    "cell_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+\\.[a-z0-9_]+\\.[a-z0-9_]+\\.[a-z0-9_]+$",
+      "description": "覆盖矩阵格子键 {domain}.{scene_key}.{function}.{relation}.{task_type}，5 段全小写英文/数字/下划线；4 段必须分别落在 topic_spec 的 DOMAINS / FUNCTIONS / RELATIONS / TASK_TYPES 取值里。"
+    },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "housing",
+        "food",
+        "commute",
+        "shopping",
+        "health",
+        "work",
+        "education",
+        "social",
+        "family",
+        "leisure",
+        "travel",
+        "finance",
+        "public_service",
+        "tech",
+        "environment"
+      ],
+      "description": "话题域 key（15 个），须与 cell_id 第 1 段一致。"
+    },
+    "scene": {
+      "type": "string",
+      "minLength": 4,
+      "description": "具体中文情境，须具体到可直接写对话（例：社团招新摊位前纠结报哪个社团），不能是「参加社团」这类泛泛说法。"
+    },
+    "scene_4w": {
+      "type": "object",
+      "description": "四要素场景；四键全部必需且必须具体（非空泛）。",
+      "required": [
+        "who",
+        "where",
+        "goal",
+        "obstacle"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "type": "string",
+          "minLength": 2,
+          "description": "谁（要写清身份，不能只写「朋友」「某人」「有人」）"
+        },
+        "where": {
+          "type": "string",
+          "minLength": 2,
+          "description": "在哪（不能只写「某地」「这里」「那里」）"
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 2,
+          "description": "想达成什么"
+        },
+        "obstacle": {
+          "type": "string",
+          "minLength": 2,
+          "description": "障碍 / 冲突"
+        }
+      }
+    },
+    "function": {
+      "type": "string",
+      "enum": [
+        "narrate",
+        "describe",
+        "compare",
+        "suggest",
+        "request",
+        "apologize",
+        "complain",
+        "persuade",
+        "negotiate",
+        "speculate",
+        "plan",
+        "refute"
+      ],
+      "description": "功能语用 key（12 个），须与 cell_id 第 3 段一致。"
+    },
+    "relation": {
+      "type": "string",
+      "enum": [
+        "stranger",
+        "service_staff",
+        "classmate_colleague",
+        "superior_elder",
+        "friend",
+        "family",
+        "examiner_interviewer",
+        "multi_party"
+      ],
+      "description": "人物关系 key（8 个），须与 cell_id 第 4 段一致。"
+    },
+    "task_type": {
+      "type": "string",
+      "enum": [
+        "monologue",
+        "qa",
+        "negotiation",
+        "info_gap",
+        "listening_desc",
+        "read_aloud",
+        "debate",
+        "emergency"
+      ],
+      "description": "任务类型 key（8 个），须与 cell_id 第 5 段一致。"
+    },
+    "exam_tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "考试标签数组，格式「考试:任务」（例 CET-SET4:Part5）。空数组 [] 是合法值，不算缺失。"
+    },
+    "register": {
+      "type": "string",
+      "enum": [
+        "casual",
+        "neutral",
+        "formal"
+      ],
+      "description": "语域：随便 / 中性 / 正式。"
+    },
+    "spoken_check": {
+      "type": "object",
+      "description": "口播性自检值：max_sentence_words 硬上限 20 词。",
+      "required": [
+        "avg_sentence_words",
+        "max_sentence_words"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "avg_sentence_words": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_sentence_words": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z]{2}-l[1-6]-[0-9]{4}$"
+    },
+    "language": {
+      "type": "string"
+    },
+    "level": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 6
+    },
+    "cefr": {
+      "type": "string"
+    },
+    "level_label": {
+      "type": "string"
+    },
+    "exam_ref": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "title_zh": {
+      "type": "string",
+      "description": "中文话题名 4-10 汉字"
+    },
+    "title_target": {
+      "type": "string",
+      "description": "目标语言短题名"
+    },
+    "situation_zh": {
+      "type": "string",
+      "description": "一句话中文场景说明"
+    },
+    "opening_line": {
+      "type": "string",
+      "description": "目标语言开场白"
+    },
+    "discussion_points": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 3
+    },
+    "question_ladder": {
+      "type": "object",
+      "required": [
+        "warm_up",
+        "describe",
+        "opinion",
+        "extend"
+      ],
+      "properties": {
+        "warm_up": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        },
+        "describe": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        },
+        "opinion": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        },
+        "extend": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
+        }
+      }
+    },
+    "sample_answer": {
+      "type": "string"
+    },
+    "sample_dialogue": {
+      "type": "array",
+      "minItems": 6,
+      "items": {
+        "type": "object",
+        "required": [
+          "role",
+          "text"
+        ],
+        "properties": {
+          "role": {
+            "enum": [
+              "ai",
+              "user"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "vocab": {
+      "type": "array",
+      "minItems": 5,
+      "items": {
+        "type": "object",
+        "required": [
+          "word",
+          "zh"
+        ],
+        "properties": {
+          "word": {
+            "type": "string"
+          },
+          "zh": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "useful_phrases": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "required": [
+          "phrase",
+          "zh"
+        ],
+        "properties": {
+          "phrase": {
+            "type": "string"
+          },
+          "zh": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "key_sentences": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": [
+          "text",
+          "zh"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "zh": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stuck_lines": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 2
+    }
+  },
+  "description": "schema v2。v1 记录（无 schema_version 字段）只需 v1 字段集；v2 记录（schema_version: 2）额外必需 cell_id / domain / scene / scene_4w / function / relation / task_type / exam_tags / register / spoken_check。校验器 topic_bank/_tools/validate.py 按 schema_version 判定版本，缺失视为 v1。"
+}
