@@ -192,12 +192,12 @@ async def admin_dashboard(conn) -> dict:
     """))[0])
     overview.update({f"{key}_today": value for key, value in daily[-1].items() if key != "date"})
     upstream = dict((await conn.execute_fetchall("""
-        SELECT COUNT(*) FILTER (WHERE status != 'fallback') llm_total,
-               COUNT(*) FILTER (WHERE status = 'ok') llm_ok,
-               COUNT(*) FILTER (WHERE status = 'error') llm_error,
-               COUNT(*) FILTER (WHERE status != 'fallback' AND detail LIKE '%429%') llm_rate_limited,
-               COUNT(*) FILTER (WHERE status = 'fallback') llm_fallback,
-               COALESCE(ROUND(AVG(latency_ms) FILTER (WHERE status != 'fallback'), 1),0) llm_avg_latency_ms
+        SELECT COALESCE(SUM(CASE WHEN status != 'fallback' THEN 1 ELSE 0 END), 0) AS llm_total,
+               COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0) AS llm_ok,
+               COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS llm_error,
+               COALESCE(SUM(CASE WHEN status != 'fallback' AND detail LIKE '%429%' THEN 1 ELSE 0 END), 0) AS llm_rate_limited,
+               COALESCE(SUM(CASE WHEN status = 'fallback' THEN 1 ELSE 0 END), 0) AS llm_fallback,
+               COALESCE(ROUND(AVG(CASE WHEN status != 'fallback' THEN latency_ms END), 1), 0) AS llm_avg_latency_ms
         FROM api_logs WHERE kind = 'llm' AND created_at >= date('now','localtime')
           AND created_at < date('now','localtime','+1 day')
     """))[0])
