@@ -24,6 +24,8 @@ def _env(key: str, default: str = "") -> str:
 class RuntimeConfig:
     # Access protection (empty = open for local dev)
     access_code: str = ""
+    wechat_app_id: str = ""
+    wechat_app_secret: str = ""
     admin_password: str = ""
 
     # Engine type: "cascaded" | "realtime"
@@ -58,6 +60,8 @@ class RuntimeConfig:
     @classmethod
     def from_env(cls) -> "RuntimeConfig":
         return cls(
+            wechat_app_id=_env("WECHAT_APP_ID", ""),
+            wechat_app_secret=_env("WECHAT_APP_SECRET", ""),
             access_code=_env("APP_ACCESS_CODE", ""),
             admin_password=_env("ADMIN_PASSWORD", ""),
             engine_type=_env("ENGINE_TYPE", "cascaded"),
@@ -82,6 +86,8 @@ class RuntimeConfig:
     def with_overrides(self, overrides: dict[str, str]) -> "RuntimeConfig":
         data: dict[str, Any] = self.__dict__.copy()
         allowed = {
+            "wechat_app_id",
+            "wechat_app_secret",
             "engine_type",
             "llm_base_url",
             "llm_api_key",
@@ -119,6 +125,9 @@ class RuntimeConfig:
             return f"{key[:4]}...{key[-4:]}"
 
         return {
+            "wechat_app_id": self.wechat_app_id,
+            "wechat_app_secret_masked": mask(self.wechat_app_secret),
+            "wechat_has_secret": bool(self.wechat_app_secret),
             "engine_type": self.engine_type,
             "llm_base_url": self.llm_base_url,
             "llm_api_key_masked": mask(self.llm_api_key),

@@ -1,0 +1,23 @@
+.git
+**/.env*
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+frontend/node_modules
+frontend/dist
+data/
+miniprogram/
+tests/
+_digest*.txt
+_examtags.txt
+
+# Only ship published topic data. Exclude tools, QA, generators and drafts by default.
+topic_bank/*
+!topic_bank/level-*
+topic_bank/level-*/*
+!topic_bank/level-*/*.jsonl
+!topic_bank/manifest.json
+!topic_bank/index.jsonl
+!topic_bank/schema.json
+!topic_bank/README.md

@@ -31,6 +31,9 @@ interface AdminConfig {
   tts_has_key: boolean
   tts_model: string
   tts_voice: string
+  wechat_app_id?: string
+  wechat_app_secret_masked?: string
+  wechat_has_secret?: boolean
 }
 
 interface AdminUsage {
@@ -110,6 +113,22 @@ export function AdminPage() {
   const [saving, setSaving] = useState(false)
   const [savedNotice, setSavedNotice] = useState(false)
 
+  const [wechatSaving, setWechatSaving] = useState(false)
+  const [wechatSaved, setWechatSaved] = useState(false)
+  const [wechatError, setWechatError] = useState('')
+
+  useEffect(() => {
+    if (!savedNotice) return
+    const timer = window.setTimeout(() => setSavedNotice(false), 1800)
+    return () => window.clearTimeout(timer)
+  }, [savedNotice])
+
+  useEffect(() => {
+    if (!wechatSaved) return
+    const timer = window.setTimeout(() => setWechatSaved(false), 1800)
+    return () => window.clearTimeout(timer)
+  }, [wechatSaved])
+
   // Per-model test status
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
@@ -148,6 +167,8 @@ export function AdminPage() {
       tts_api_key: '',
       tts_model: res.config.tts_model || '',
       tts_voice: res.config.tts_voice || '',
+      wechat_app_id: res.config.wechat_app_id || '',
+      wechat_app_secret: '',
     })
   }
 
@@ -174,6 +195,8 @@ export function AdminPage() {
     setSection(next)
     setTestResult(null)
     setSavedNotice(false)
+    setWechatSaved(false)
+    setWechatError('')
   }
 
   const detectVoices = async (overrideProvider?: string) => {
@@ -241,24 +264,42 @@ export function AdminPage() {
     await loadSettings().catch(() => {})
   }
 
-  const handleSave = async (fields: string[]) => {
-    setSaving(true)
-    setTestResult(null)
+  const saveSettings = async (fields: string[]) => {
     const payload: Record<string, string> = {}
     for (const k of fields) {
       if (form[k] !== undefined) payload[k] = form[k]
     }
+    const res = await fetch(adminApiUrl('/api/admin/settings'), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) throw new Error('保存失败')
+    applyData(await res.json())
+  }
+
+  const handleWechatSave = async () => {
+    setWechatSaving(true)
+    setWechatSaved(false)
+    setWechatError('')
     try {
-      const res = await fetch(adminApiUrl('/api/admin/settings'), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload),
-      })
-      if (!res.ok) throw new Error('保存失败')
-      applyData(await res.json())
+      await saveSettings(['wechat_app_id', 'wechat_app_secret'])
+      setWechatSaved(true)
+    } catch {
+      setWechatError('微信配置保存失败，请重试')
+    } finally {
+      setWechatSaving(false)
+    }
+  }
+
+  const handleSave = async (fields: string[]) => {
+    setSaving(true)
+    setSavedNotice(false)
+    setTestResult(null)
+    try {
+      await saveSettings(fields)
       setSavedNotice(true)
-      window.setTimeout(() => setSavedNotice(false), 1800)
     } catch (err) {
       setTestResult({ ok: false, text: err instanceof Error ? err.message : '保存失败' })
     } finally {
@@ -1143,6 +1184,47 @@ export function AdminPage() {
           {section === 'users' && (
             <div className="space-y-6">
               <h2 className="text-xl font-extrabold text-[#1F2937]">用户</h2>
+
+              <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
+                <h3 className="text-base font-extrabold text-[#1F2937]">微信小程序登录</h3>
+                <div>
+                  <label htmlFor="wechat_app_id" className="mb-1.5 block text-xs font-bold text-[#6B7280]">AppID</label>
+                  <input
+                    id="wechat_app_id"
+                    value={form.wechat_app_id || ''}
+                    onChange={(e) => setForm({ ...form, wechat_app_id: e.target.value })}
+                    placeholder="wx..."
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wechat_app_secret" className="mb-1.5 block text-xs font-bold text-[#6B7280]">AppSecret</label>
+                  <input
+                    id="wechat_app_secret"
+                    type="password"
+                    value={form.wechat_app_secret || ''}
+                    onChange={(e) => setForm({ ...form, wechat_app_secret: e.target.value })}
+                    placeholder={data?.config.wechat_has_secret ? data.config.wechat_app_secret_masked : '输入 AppSecret'}
+                    className={inputClass}
+                  />
+                </div>
+                {wechatError && <p role="alert" className="text-sm text-red-600">{wechatError}</p>}
+                <button
+                  type="button"
+                  disabled={wechatSaving}
+                  onClick={handleWechatSave}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-[#58CC02] px-6 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-60"
+                >
+                  {wechatSaved ? (
+                    <>
+                      <Check className="h-4 w-4" />
+                      已保存
+                    </>
+                  ) : (
+                    '保存'
+                  )}
+                </button>
+              </div>
 
               <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

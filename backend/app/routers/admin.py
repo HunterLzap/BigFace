@@ -27,6 +27,8 @@ class AdminVerifyPayload(BaseModel):
 
 
 class UpdateAdminSettingsPayload(BaseModel):
+    wechat_app_id: str | None = None
+    wechat_app_secret: str | None = None
     llm_base_url: str | None = None
     llm_api_key: str | None = None
     llm_model: str | None = None
@@ -179,7 +181,7 @@ async def get_admin_logs(kind: str = "", limit: int = 100) -> dict:
 @router.put("/api/admin/settings", dependencies=[Depends(require_admin)])
 async def update_admin_settings(payload: UpdateAdminSettingsPayload) -> dict:
     updates = payload.model_dump(exclude_none=True)
-    key_fields = {"llm_api_key", "asr_api_key", "tts_api_key"}
+    key_fields = {"wechat_app_secret", "llm_api_key", "asr_api_key", "tts_api_key"}
 
     conn = await get_db()
     try:

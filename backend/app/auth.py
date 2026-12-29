@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException, Request, WebSocket
 
 from .config import BASE_CONFIG
-from .db import get_db
+from .db import get_db, load_runtime_config
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,13 @@ async def has_registered_users(db_path: str | None = None) -> bool:
         await conn.close()
 
 
+async def is_user_auth_mode(db_path: str | None = None) -> bool:
+    if await has_registered_users(db_path):
+        return True
+    cfg = await load_runtime_config(db_path)
+    return bool(cfg.wechat_app_id and cfg.wechat_app_secret)
+
+
 async def resolve_user_by_token(token: str | None, db_path: str | None = None) -> AuthUser | None:
     if not token:
         return None
@@ -72,12 +79,21 @@ async def resolve_user_by_token(token: str | None, db_path: str | None = None) -
         await conn.close()
 
 
+async def get_optional_user(request: Request) -> AuthUser | None:
+    try:
+        return await get_current_user(request)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+        return None
+
+
 async def get_current_user(request: Request) -> AuthUser:
     """
-    If admin has created user accounts in /admin -> Users, require valid user session token.
+    Require a user session when accounts exist or WeChat login is configured.
     Otherwise fall back cleanly to optional APP_ACCESS_CODE + 'default' user.
     """
-    if await has_registered_users():
+    if await is_user_auth_mode():
         token = (
             request.headers.get("X-User-Token")
             or request.cookies.get("bigface_token")
@@ -100,7 +116,7 @@ async def get_current_user(request: Request) -> AuthUser:
 
 
 async def resolve_ws_user(websocket: WebSocket) -> AuthUser | None:
-    if await has_registered_users():
+    if await is_user_auth_mode():
         token = (
             websocket.query_params.get("token")
             or websocket.cookies.get("bigface_token")

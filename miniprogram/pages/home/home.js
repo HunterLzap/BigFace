@@ -20,58 +20,119 @@ Page({
     voices: [{ id: '', label: '默认自动' }],
     voiceLabels: ['默认自动'],
     voiceIndex: 0,
+    authenticated: false,
+    loginOpen: false,
+    loggingIn: false,
     username: '',
   },
 
   onShow() {
+    if (this.data.loggingIn) return
     const prefs = api.loadPrefs()
     this.setData({
       prefs,
-      volumePercent: Math.round((prefs.volume || 1) * 100),
-      username: api.getUsername(),
+      volumePercent: Math.round(prefs.volume * 100),
     })
     this.checkAuthAndLoad()
   },
 
   async checkAuthAndLoad() {
+    const token = api.getToken()
+    const status = await api.authStatus().catch(() => null)
+    if (token !== api.getToken() || this.data.loggingIn) return
+    if (!status || !status.authenticated) this.resetGuest()
     try {
-      const st = await api.authStatus()
-      if (!st.authenticated) {
-        wx.reLaunch({ url: '/pages/login/login' })
-        return
-      }
-      if (st.user && st.user.username) {
-        this.setData({ username: st.user.username })
-      }
-      await this.loadHome(this.data.language)
+      await this.loadHome(this.data.language, status)
     } catch (err) {
-      if (err.message === 'UNAUTHORIZED') {
-        wx.reLaunch({ url: '/pages/login/login' })
-      } else {
-        wx.showToast({ title: err.message || '加载失败', icon: 'none' })
-      }
+      wx.showToast({ title: '首页加载失败，请稍后重试', icon: 'none' })
     }
   },
 
-  async loadHome(lang) {
+  resetGuest() {
+    const progress = { current_level: 1, completed_slots: 0, slots_per_level: 3, exam_ready: false }
+    this.setData({
+      authenticated: false,
+      username: '',
+      selectedLevel: 1,
+      progress,
+      languages: this.data.languages.map(lang => ({ ...lang, progress })),
+      stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
+      voices: [{ id: '', label: '默认自动' }],
+      voiceLabels: ['默认自动'],
+      voiceIndex: 0,
+    })
+  },
+
+  async loadHome(lang, status = this.data) {
+    this.homeRequest = (this.homeRequest || 0) + 1
+    const requestId = this.homeRequest
     const data = await api.getHome(lang)
-    const languages = data.languages || []
+    if (requestId !== this.homeRequest) return
+    const authenticated = Boolean(status && status.authenticated && !data.guest)
+    if (!authenticated && this.data.authenticated) this.resetGuest()
+    const languages = authenticated || data.guest
+      ? data.languages
+      : data.languages.map(item => ({ ...item, progress: this.data.progress }))
     const langIndex = Math.max(0, languages.findIndex((l) => l.code === data.language))
     const activeLang = languages[langIndex] || languages[0]
-    const curLevel = (data.progress && data.progress.current_level) || 1
-    const nextLevel = this.data.selectedLevel > curLevel ? curLevel : this.data.selectedLevel
+    const progress = activeLang.progress
+    const curLevel = progress.current_level
+    const nextLevel = data.language === this.data.language ? Math.min(this.data.selectedLevel, curLevel) : curLevel
 
     this.setData({
+      authenticated,
+      username: authenticated ? (status.user ? status.user.username : api.getUsername()) : '',
       language: data.language,
       currentLangName: activeLang ? activeLang.native_name : 'English',
       languages,
       langLabels: languages.map((l) => `${l.native_name} · ${l.name}`),
       langIndex,
       currentLevels: activeLang ? activeLang.levels : [],
-      progress: data.progress || this.data.progress,
+      progress,
       selectedLevel: nextLevel || 1,
-      stats: data.stats || this.data.stats,
+      stats: authenticated ? data.stats : this.data.stats,
     })
+  },
+
+  openLogin() {
+    this.setData({ loginOpen: true, settingsOpen: false, levelDrawerOpen: false })
+  },
+
+  closeLogin() {
+    if (this.data.loggingIn) return
+    this.pendingAction = null
+    this.setData({ loginOpen: false })
+  },
+
+  requireLogin(action) {
+    if (this.data.authenticated) return true
+    this.pendingAction = action
+    this.openLogin()
+    return false
+  },
+
+  async onWechatLogin() {
+    if (this.data.loggingIn) return
+    this.setData({ loggingIn: true })
+    try {
+      const { code } = await new Promise((resolve, reject) => {
+        wx.login({ success: resolve, fail: reject })
+      })
+      if (!code) throw new Error()
+      const result = await api.wechatLogin(code)
+      api.saveAuth(result.token, result.user.username)
+      await this.loadHome(this.data.language, { authenticated: true, user: result.user })
+      if (!this.data.authenticated) throw new Error()
+      const action = this.pendingAction
+      this.pendingAction = null
+      this.setData({ loginOpen: false })
+      if (action) action()
+    } catch (err) {
+      const msg = err && err.message && !err.errMsg ? err.message : '微信登录失败，请稍后重试'
+      wx.showToast({ title: msg, icon: 'none' })
+    } finally {
+      this.setData({ loggingIn: false })
+    }
   },
 
   noop() {},
@@ -80,8 +141,10 @@ Page({
 
   async openSettings() {
     this.setData({ settingsOpen: true })
+    if (!this.data.authenticated) return
     try {
       const res = await api.listVoices(this.data.language)
+      if (!this.data.authenticated) return
       const voices = res.voices || [{ id: '', label: '默认自动' }]
       const idx = Math.max(0, voices.findIndex((v) => v.id === this.data.prefs.voiceOverride))
       this.setData({
@@ -89,7 +152,9 @@ Page({
         voiceLabels: voices.map((v) => v.label),
         voiceIndex: idx,
       })
-    } catch (e) {}
+    } catch (err) {
+      if (err && err.code === 'UNAUTHORIZED') this.resetGuest()
+    }
   },
 
   closeSettings() { this.setData({ settingsOpen: false }) },
@@ -98,8 +163,11 @@ Page({
     const idx = Number(e.detail.value)
     const lang = this.data.languages[idx]
     if (!lang) return
-    this.setData({ selectedLevel: lang.progress.current_level || 1 })
-    await this.loadHome(lang.code)
+    try {
+      await this.loadHome(lang.code)
+    } catch (err) {
+      wx.showToast({ title: '切换语种失败，请稍后重试', icon: 'none' })
+    }
   },
 
   selectLevel(e) {
@@ -113,7 +181,7 @@ Page({
   },
 
   async onStart() {
-    if (this.data.starting) return
+    if (this.data.starting || !this.requireLogin(() => this.onStart())) return
     if (this.data.practiceMode === 'drill') {
       wx.navigateTo({
         url: `/pages/drill/drill?language=${this.data.language}&level=${this.data.selectedLevel}`,
@@ -126,6 +194,7 @@ Page({
   async startExam(e) {
     const lv = Number(e.currentTarget.dataset.level)
     this.setData({ levelDrawerOpen: false })
+    if (!this.requireLogin(() => this._launchSession(lv, 'exam'))) return
     await this._launchSession(lv, 'exam')
   },
 
@@ -141,13 +210,19 @@ Page({
       const q = `session_id=${session.session_id}&title=${encodeURIComponent(session.scenario_title)}&level=${session.level}&mode=${session.mode}&language=${session.language}`
       wx.navigateTo({ url: `/pages/call/call?${q}` })
     } catch (err) {
-      wx.showToast({ title: err.message || '接通失败', icon: 'none' })
+      if (err && err.code === 'UNAUTHORIZED') {
+        this.resetGuest()
+        this.requireLogin(() => this._launchSession(level, mode))
+      } else {
+        wx.showToast({ title: (err && err.message) || '接通失败', icon: 'none' })
+      }
     } finally {
       this.setData({ starting: false })
     }
   },
 
   goHistory() {
+    if (!this.requireLogin(() => this.goHistory())) return
     wx.navigateTo({ url: '/pages/history/history' })
   },
 
@@ -184,6 +259,19 @@ Page({
       await api.logout()
     } catch (e) {}
     api.saveAuth('', '')
-    wx.reLaunch({ url: '/pages/login/login' })
+    this.closeSettings()
+    this.resetGuest()
+    try {
+      await this.loadHome(this.data.language)
+    } catch (err) {
+      wx.showToast({ title: '首页加载失败，请稍后重试', icon: 'none' })
+    }
+  },
+
+  onShareAppMessage() {
+    return {
+      title: '大面试官 - 你最好的外语学习搭子',
+      path: '/pages/home/home',
+    }
   },
 })

@@ -162,6 +162,11 @@ async def init_db(db_path: str | None = None) -> None:
     try:
         await conn.executescript(SCHEMA_SQL)
         # Safe in-place migration for existing cloud SQLite DBs
+        await _safe_add_column(conn, "users", "wechat_openid TEXT")
+        await conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wechat_openid "
+            "ON users(wechat_openid) WHERE wechat_openid IS NOT NULL"
+        )
         await _safe_add_column(conn, "scenarios", "user_id TEXT")
         await _safe_add_column(conn, "sessions", "user_id TEXT NOT NULL DEFAULT 'default'")
         await _safe_add_column(conn, "sessions", "setup_stage TEXT NOT NULL DEFAULT 'active'")

@@ -44,10 +44,14 @@ async def create_session(
             scenario_title = f"L{level} 晋级考核"
             scenario_id = None
         elif scenario_id:
-            cur = await conn.execute("SELECT title FROM scenarios WHERE id = ?", (scenario_id,))
+            cur = await conn.execute(
+                "SELECT title FROM scenarios WHERE id = ? AND (is_preset = 1 OR user_id = ?)",
+                (scenario_id, user.id),
+            )
             row = await cur.fetchone()
-            if row:
-                scenario_title = row["title"]
+            if not row:
+                raise HTTPException(status_code=404, detail="场景不存在")
+            scenario_title = row["title"]
         if not scenario_title:
             scenario_title = "新对话"
             setup_stage = "ask_topic"
@@ -188,11 +192,24 @@ async def get_session_detail(
     }
 
 
+async def _ensure_session_owner(session_id: str, user_id: str) -> None:
+    conn = await get_db()
+    try:
+        cur = await conn.execute(
+            "SELECT 1 FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+        )
+        if not await cur.fetchone():
+            raise HTTPException(status_code=404, detail="会话不存在")
+    finally:
+        await conn.close()
+
+
 @router.post("/sessions/{session_id}/review")
 async def create_or_get_review(
     session_id: str,
-    _user: AuthUser = Depends(get_current_user),
+    user: AuthUser = Depends(get_current_user),
 ) -> dict:
+    await _ensure_session_owner(session_id, user.id)
     try:
         review = await generate_or_get_review(session_id)
     except KeyError:
@@ -206,8 +223,9 @@ async def create_or_get_review(
 async def translate_turn(
     session_id: str,
     turn_index: int,
-    _user: AuthUser = Depends(get_current_user),
+    user: AuthUser = Depends(get_current_user),
 ) -> dict:
+    await _ensure_session_owner(session_id, user.id)
     try:
         zh = await translate_turn_cached(session_id, turn_index)
     except KeyError:
@@ -221,8 +239,9 @@ async def translate_turn(
 async def hint_turn(
     session_id: str,
     turn_index: int,
-    _user: AuthUser = Depends(get_current_user),
+    user: AuthUser = Depends(get_current_user),
 ) -> dict:
+    await _ensure_session_owner(session_id, user.id)
     try:
         hints = await get_reply_hints_cached(session_id, turn_index)
     except KeyError as exc:

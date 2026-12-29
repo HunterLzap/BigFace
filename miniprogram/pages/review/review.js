@@ -52,6 +52,7 @@ Page({
         loading: false,
       })
     } catch (err) {
+      if (api.redirectIfUnauthorized(err)) return
       this.setData({ loading: false, error: err.message || '复盘加载失败' })
     }
   },

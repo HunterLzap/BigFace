@@ -14,13 +14,14 @@
     </view>
 
     <!-- Single minimal stats line -->
-    <view class="stats-line" bindtap="goHistory">
+    <view wx:if="{{authenticated}}" class="stats-line" bindtap="goHistory">
       <text>连续 {{stats.streak_days}} 天</text>
       <text class="dot">·</text>
       <text>今日 {{stats.today_sentences}} 句</text>
       <text class="dot">·</text>
       <text>新学 {{stats.learned_sentences}} 句</text>
     </view>
+    <view wx:else class="stats-line" bindtap="openLogin">登录后保存学习进度</view>
   </view>
 
   <!-- Center Minimal Focus -->
@@ -117,7 +118,7 @@
 
       <view class="setting-card">
         <text class="setting-label">语伴音色</text>
-        <picker mode="selector" range="{{voiceLabels}}" value="{{voiceIndex}}" bindchange="onVoiceChange">
+        <picker mode="selector" disabled="{{!authenticated}}" range="{{voiceLabels}}" value="{{voiceIndex}}" bindchange="onVoiceChange">
           <view class="picker-box picker-box-sub">
             <text class="picker-val">{{voiceLabels[voiceIndex] || '默认自动'}}</text>
             <text class="caret">▾</text>
@@ -159,10 +160,22 @@
         <switch checked="{{prefs.autoSubtitle}}" color="#58CC02" bindchange="onAutoSubChange" />
       </view>
 
-      <view wx:if="{{username}}" class="setting-card setting-row">
+      <view wx:if="{{authenticated}}" class="setting-card setting-row">
         <text class="setting-label">{{username}}</text>
         <view class="logout-btn" bindtap="onLogout">退出登录</view>
       </view>
+      <view wx:else class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="openLogin">微信登录</view>
+    </view>
+  </view>
+
+  <view wx:if="{{loginOpen}}" class="mask" bindtap="closeLogin">
+    <view class="drawer login-drawer" catchtap="noop">
+      <view class="drawer-title">登录大面试官</view>
+      <view class="login-copy">使用微信登录后开始练习并同步学习记录</view>
+      <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onWechatLogin">
+        {{loggingIn ? '登录中…' : '微信一键登录'}}
+      </view>
+      <view class="login-cancel" bindtap="closeLogin">暂不登录</view>
     </view>
   </view>
 </view>

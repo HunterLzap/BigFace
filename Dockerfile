@@ -1,8 +1,8 @@
 # Stage 1: Build mobile-first PWA frontend
 FROM node:22-alpine AS frontend-builder
 WORKDIR /build/frontend
-COPY frontend/package.json ./
-RUN npm install
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -17,6 +17,7 @@ COPY backend/requirements.txt ./backend/
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/app ./backend/app
+COPY topic_bank ./topic_bank
 COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 
 RUN mkdir -p /app/data

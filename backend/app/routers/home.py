@@ -6,7 +6,7 @@ import edge_tts
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth import AuthUser, get_current_user
+from ..auth import AuthUser, get_current_user, get_optional_user
 from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..levels import LANGUAGES, LEVELS, SLOTS_PER_LEVEL
 from ..services.stats import get_summary_stats
@@ -22,15 +22,55 @@ class CreateScenarioPayload(BaseModel):
 
 
 @router.get("/home")
-async def get_home(language: str = "en", user: AuthUser = Depends(get_current_user)) -> dict:
+async def get_home(language: str = "en", user: AuthUser | None = Depends(get_optional_user)) -> dict:
     lang_code = language if language in LANGUAGES else "en"
+    if user is None:
+        progress_map = {}
+        scenarios = []
+        stats = {"streak_days": 0, "today_sentences": 0, "learned_sentences": 0}
+    else:
+        progress_map, scenarios = await _load_user_home(user.id, lang_code)
+        stats = await get_summary_stats(user_id=user.id)
+
+    initial = {"current_level": 1, "completed_slots": 0, "slots_per_level": SLOTS_PER_LEVEL, "exam_ready": False}
+    lang_list = []
+    for code, spec in LANGUAGES.items():
+        lang_list.append(
+            {
+                "code": code,
+                "name": spec.name,
+                "native_name": spec.native_name,
+                "progress": progress_map.get(code, initial),
+                "levels": [
+                    {
+                        "level": lv.level,
+                        "cefr": lv.cefr,
+                        "label": lv.label,
+                        "exam_ref": spec.exam_refs.get(lv.level, ""),
+                    }
+                    for lv in LEVELS.values()
+                ],
+            }
+        )
+
+    return {
+        "guest": user is None,
+        "language": lang_code,
+        "languages": lang_list,
+        "progress": progress_map.get(lang_code, initial),
+        "scenarios": scenarios,
+        "stats": stats,
+    }
+
+
+async def _load_user_home(user_id: str, lang_code: str) -> tuple[dict, list]:
     conn = await get_db()
     try:
-        await ensure_user_progress(conn, user.id)
+        await ensure_user_progress(conn, user_id)
         await conn.commit()
         pcur = await conn.execute(
             "SELECT language, current_level, completed_slots FROM user_progress WHERE user_id = ?",
-            (user.id,),
+            (user_id,),
         )
         progress_map = {
             r["language"]: {
@@ -49,44 +89,12 @@ async def get_home(language: str = "en", user: AuthUser = Depends(get_current_us
             WHERE language = ? AND (is_preset = 1 OR user_id = ?)
             ORDER BY is_preset DESC, level ASC, created_at DESC
             """,
-            (lang_code, user.id),
+            (lang_code, user_id),
         )
         scenarios = [dict(r) for r in await scur.fetchall()]
     finally:
         await conn.close()
-
-    stats = await get_summary_stats(user_id=user.id)
-    lang_list = []
-    for code, spec in LANGUAGES.items():
-        prog = progress_map.get(
-            code,
-            {"current_level": 1, "completed_slots": 0, "slots_per_level": SLOTS_PER_LEVEL, "exam_ready": False},
-        )
-        lang_list.append(
-            {
-                "code": code,
-                "name": spec.name,
-                "native_name": spec.native_name,
-                "progress": prog,
-                "levels": [
-                    {
-                        "level": lv.level,
-                        "cefr": lv.cefr,
-                        "label": lv.label,
-                        "exam_ref": spec.exam_refs.get(lv.level, ""),
-                    }
-                    for lv in LEVELS.values()
-                ],
-            }
-        )
-
-    return {
-        "language": lang_code,
-        "languages": lang_list,
-        "progress": progress_map.get(lang_code),
-        "scenarios": scenarios,
-        "stats": stats,
-    }
+    return progress_map, scenarios
 
 
 @router.post("/scenarios")

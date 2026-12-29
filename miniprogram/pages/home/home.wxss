@@ -300,3 +300,17 @@
   font-size: 24rpx;
   font-weight: 700;
 }
+.login-drawer {
+  text-align: center;
+  padding-top: 52rpx;
+}
+.login-copy {
+  margin: 20rpx 0 44rpx;
+  color: #4B5563;
+  font-size: 28rpx;
+}
+.login-cancel {
+  padding-top: 40rpx;
+  color: #4B5563;
+  font-size: 28rpx;
+}

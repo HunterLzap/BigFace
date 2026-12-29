@@ -88,6 +88,7 @@ Page({
         loading: false,
       })
     } catch (err) {
+      if (api.redirectIfUnauthorized(err)) return
       this.setData({ loading: false })
       wx.showToast({ title: err.message || '加载失败', icon: 'none' })
     }

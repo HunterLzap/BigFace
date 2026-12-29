@@ -1,3 +1,4 @@
+const { authorizeRecording } = require('../../utils/privacy')
 const api = require('../../utils/api')
 const { MiniAudioPlayer } = require('../../utils/audioPlayer')
 
@@ -58,6 +59,7 @@ Page({
           phase: 'idle',
         })
       } catch (err) {
+        if (api.redirectIfUnauthorized(err)) return
         this.setData({ errorMsg: err.message || '识别失败', phase: 'idle' })
       }
     })
@@ -70,6 +72,7 @@ Page({
         this._playQuestion(questions[0])
       }
     } catch (err) {
+      if (api.redirectIfUnauthorized(err)) return
       this.setData({ errorMsg: err.message || '题库加载失败', phase: 'idle' })
     }
   },
@@ -87,6 +90,7 @@ Page({
       this.setData({ phase: 'speaking' })
       this.player.playSingleFile(path)
     } catch (err) {
+      if (api.redirectIfUnauthorized(err)) return
       this.setData({ errorMsg: err.message || '语音加载失败', phase: 'idle' })
     }
   },
@@ -142,30 +146,7 @@ Page({
     }
     this.player.stop()
     this.setData({ result: null, showZh: false })
-    wx.getSetting({
-      success: (res) => {
-        const perm = res.authSetting['scope.record']
-        if (perm === true) {
-          this._startActualRecord()
-        } else if (perm === false) {
-          wx.showModal({
-            title: '需要麦克风权限',
-            content: '请在设置中开启麦克风权限后继续快练',
-            confirmText: '去开启',
-            success: (m) => {
-              if (m.confirm) wx.openSetting({})
-            },
-          })
-        } else {
-          wx.authorize({
-            scope: 'scope.record',
-            success: () => this._startActualRecord(),
-            fail: () => this.setData({ errorMsg: '请允许麦克风权限' }),
-          })
-        }
-      },
-      fail: () => this._startActualRecord(),
-    })
+    authorizeRecording(() => this._startActualRecord())
   },
 
   onCancelRecord() {
@@ -187,13 +168,15 @@ Page({
       })
       this._playQuestion(nextQ)
     } else {
-      await api
-        .completeDrill({
+      try {
+        await api.completeDrill({
           language: this.data.language,
           level: this.data.level,
           passed_count: this.data.passedCount,
         })
-        .catch(() => {})
+      } catch (err) {
+        if (api.redirectIfUnauthorized(err)) return
+      }
       wx.navigateBack()
     }
   },

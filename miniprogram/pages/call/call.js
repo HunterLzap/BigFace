@@ -1,3 +1,4 @@
+const { authorizeRecording } = require('../../utils/privacy')
 const { WS_BASE } = require('../../config')
 const api = require('../../utils/api')
 const { MiniAudioPlayer } = require('../../utils/audioPlayer')
@@ -67,8 +68,8 @@ Page({
       }
       this._sendRecordedFile(res.tempFilePath)
     })
-    this.recorder.onError((err) => {
-      this.setData({ errorMsg: err.errMsg || '录音失败', phase: 'idle' })
+    this.recorder.onError(() => {
+      this.setData({ errorMsg: '录音失败', phase: 'idle' })
     })
 
     this.timerId = setInterval(() => {
@@ -94,7 +95,18 @@ Page({
     this.socketTask = null
   },
 
+  _loginExpired() {
+    if (this.closedManually) return
+    this.closedManually = true
+    this.ended = true
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    api.saveAuth('', '')
+    wx.showToast({ title: '登录状态已失效，请重新登录', icon: 'none' })
+    wx.reLaunch({ url: '/pages/home/home' })
+  },
+
   _connectSocket() {
+    if (this.closedManually) return
     const params = []
     const token = api.getToken()
     if (token) params.push(`token=${encodeURIComponent(token)}`)
@@ -158,12 +170,18 @@ Page({
       }
     })
 
-    task.onClose(() => {
+    task.onClose((res) => {
       this.socketTask = null
       this.setData({ connected: false })
-      if (!this.closedManually) {
-        this.reconnectTimer = setTimeout(() => this._connectSocket(), 1500)
+      if (this.closedManually) return
+      const code = res && res.code
+      if (code === 4401) return this._loginExpired()
+      if (code === 4403 || code === 4404) {
+        this.closedManually = true
+        this.setData({ errorMsg: '会话已失效' })
+        return
       }
+      this.reconnectTimer = setTimeout(() => this._connectSocket(), 1500)
     })
     task.onError(() => {
       this.setData({ connected: false })
@@ -245,30 +263,7 @@ Page({
     if (!this.prefs.autoSubtitle) patch.showSubtitle = false
     this.setData(patch)
 
-    wx.getSetting({
-      success: (res) => {
-        const perm = res.authSetting['scope.record']
-        if (perm === true) {
-          this._startActualRecord()
-        } else if (perm === false) {
-          wx.showModal({
-            title: '需要麦克风权限',
-            content: '请在设置中开启麦克风权限后继续对话',
-            confirmText: '去开启',
-            success: (m) => {
-              if (m.confirm) wx.openSetting({})
-            },
-          })
-        } else {
-          wx.authorize({
-            scope: 'scope.record',
-            success: () => this._startActualRecord(),
-            fail: () => this.setData({ errorMsg: '请允许麦克风权限' }),
-          })
-        }
-      },
-      fail: () => this._startActualRecord(),
-    })
+    authorizeRecording(() => this._startActualRecord())
   },
 
   onCancelRecord() {
@@ -291,6 +286,7 @@ Page({
       const res = await api.translateTurn(this.data.sessionId, this.data.lastTurnIndex)
       this.setData({ translationZh: res.translation_zh })
     } catch (err) {
+      if (err && err.code === 'UNAUTHORIZED') return this._loginExpired()
       this.setData({ errorMsg: err.message || '翻译失败' })
     } finally {
       this.setData({ translating: false })
@@ -310,6 +306,7 @@ Page({
       const res = await api.hintTurn(this.data.sessionId, this.data.lastTurnIndex)
       this.setData({ hints: res.hints || [] })
     } catch (err) {
+      if (err && err.code === 'UNAUTHORIZED') return this._loginExpired()
       this.setData({ errorMsg: err.message || '提示失败', showHints: false })
     } finally {
       this.setData({ loadingHints: false })

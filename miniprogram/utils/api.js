@@ -52,6 +52,20 @@ function buildHeaders(extra = {}) {
   return headers
 }
 
+function unauthorized(message) {
+  saveAuth('', '')
+  const err = new Error(message || '请重新登录')
+  err.code = 'UNAUTHORIZED'
+  return err
+}
+
+function redirectIfUnauthorized(err) {
+  if (!err || err.code !== 'UNAUTHORIZED') return false
+  wx.showToast({ title: '登录已失效，请重新登录', icon: 'none' })
+  wx.reLaunch({ url: '/pages/home/home' })
+  return true
+}
+
 function request(path, method = 'GET', data) {
   return new Promise((resolve, reject) => {
     wx.request({
@@ -63,15 +77,14 @@ function request(path, method = 'GET', data) {
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(res.data)
         } else if (res.statusCode === 401) {
-          saveAuth('', '')
-          reject(new Error('UNAUTHORIZED'))
+          reject(unauthorized(res.data && res.data.detail))
         } else {
           const detail = (res.data && res.data.detail) || `请求失败 (${res.statusCode})`
           reject(new Error(detail))
         }
       },
-      fail(err) {
-        reject(new Error(err.errMsg || '网络连接失败'))
+      fail() {
+        reject(new Error('网络连接失败'))
       },
     })
   })
@@ -83,14 +96,15 @@ function downloadAudio(path) {
       url: `${API_BASE}${path}`,
       header: buildHeaders(),
       success(res) {
+        if (res.statusCode === 401) return reject(unauthorized())
         if (res.statusCode === 200 && res.tempFilePath) {
           resolve(res.tempFilePath)
         } else {
           reject(new Error('语音加载失败'))
         }
       },
-      fail(err) {
-        reject(new Error(err.errMsg || '语音下载失败'))
+      fail() {
+        reject(new Error('语音下载失败'))
       },
     })
   })
@@ -108,6 +122,7 @@ function uploadDrillAudio(questionId, filePath) {
         mime_type: 'audio/mpeg',
       },
       success(res) {
+        if (res.statusCode === 401) return reject(unauthorized())
         let body = {}
         try {
           body = JSON.parse(res.data || '{}')
@@ -118,21 +133,22 @@ function uploadDrillAudio(questionId, filePath) {
           reject(new Error(body.detail || `评分失败 (${res.statusCode})`))
         }
       },
-      fail(err) {
-        reject(new Error(err.errMsg || '上传失败'))
+      fail() {
+        reject(new Error('上传失败'))
       },
     })
   })
 }
 
 module.exports = {
+  redirectIfUnauthorized,
   getToken,
   saveAuth,
   getUsername,
   loadPrefs,
   savePrefs,
   authStatus: () => request('/api/auth/status'),
-  login: (username, password) => request('/api/auth/login', 'POST', { username, password }),
+  wechatLogin: (code) => request('/api/auth/wechat', 'POST', { code }),
   logout: () => request('/api/auth/logout', 'POST'),
   getHome: (language) => request(`/api/home?language=${encodeURIComponent(language)}`),
   listVoices: (language) => request(`/api/voices?language=${encodeURIComponent(language)}`),
