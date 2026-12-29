@@ -70,4 +70,21 @@
 
     <view class="side-btn hangup-btn" bindtap="onHangUp">挂断</view>
   </view>
+
+  <view wx:if="{{quotaOpen}}" class="mask">
+    <view class="drawer prompt-drawer">
+      <view class="drawer-title">今日对话额度已用完</view>
+      <block wx:if="{{canWatchAd}}">
+        <view class="prompt-copy">观看短视频可再领 {{quota.ad_reward_turns}} 句对话</view>
+        <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onWatchAd">
+          {{watchingAd ? '请稍候…' : '看视频领 +' + quota.ad_reward_turns + ' 句'}}
+        </view>
+        <view class="prompt-cancel" bindtap="onHangUp">结束并查看复盘</view>
+      </block>
+      <block wx:else>
+        <view class="prompt-copy">可以结束查看本场复盘</view>
+        <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onHangUp">查看复盘</view>
+      </block>
+    </view>
+  </view>
 </view>

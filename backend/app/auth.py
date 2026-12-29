@@ -15,6 +15,7 @@ from .db import get_db, load_runtime_config
 class AuthUser:
     id: str
     username: str
+    status: str = "active"
 
 
 def hash_password(password: str) -> str:
@@ -44,7 +45,7 @@ def check_access_code(candidate: str | None) -> bool:
 async def has_registered_users(db_path: str | None = None) -> bool:
     conn = await get_db(db_path)
     try:
-        cur = await conn.execute("SELECT COUNT(*) AS cnt FROM users")
+        cur = await conn.execute("SELECT EXISTS(SELECT 1 FROM users) AS cnt")
         return int((await cur.fetchone())["cnt"]) > 0
     finally:
         await conn.close()
@@ -64,7 +65,7 @@ async def resolve_user_by_token(token: str | None, db_path: str | None = None) -
     try:
         cur = await conn.execute(
             """
-            SELECT u.id, u.username
+            SELECT u.id, u.username, u.status
             FROM user_sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ?
@@ -74,7 +75,7 @@ async def resolve_user_by_token(token: str | None, db_path: str | None = None) -
         row = await cur.fetchone()
         if not row:
             return None
-        return AuthUser(id=row["id"], username=row["username"])
+        return AuthUser(id=row["id"], username=row["username"], status=row["status"])
     finally:
         await conn.close()
 
@@ -83,7 +84,7 @@ async def get_optional_user(request: Request) -> AuthUser | None:
     try:
         return await get_current_user(request)
     except HTTPException as exc:
-        if exc.status_code != 401:
+        if exc.status_code not in (401, 403):
             raise
         return None
 
@@ -102,6 +103,8 @@ async def get_current_user(request: Request) -> AuthUser:
         user = await resolve_user_by_token(token)
         if not user:
             raise HTTPException(status_code=401, detail="请先登录账号")
+        if user.status == "disabled":
+            raise HTTPException(status_code=403, detail="该账号已被停用")
         return user
 
     if is_auth_enabled():

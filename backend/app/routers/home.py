@@ -9,9 +9,24 @@ from pydantic import BaseModel
 from ..auth import AuthUser, get_current_user, get_optional_user
 from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..levels import LANGUAGES, LEVELS, SLOTS_PER_LEVEL
+from ..services.quota import claim_ad_ticket, get_user_quota, prepare_ad_ticket, touch_user_active
 from ..services.stats import get_summary_stats
 
 router = APIRouter(prefix="/api", tags=["home"])
+
+
+class ClaimAdPayload(BaseModel):
+    ticket: str
+
+
+@router.post("/quota/ad/prepare")
+async def prepare_ad(user: AuthUser = Depends(get_current_user)) -> dict:
+    return await prepare_ad_ticket(user.id)
+
+
+@router.post("/quota/ad/claim")
+async def claim_ad(payload: ClaimAdPayload, user: AuthUser = Depends(get_current_user)) -> dict:
+    return await claim_ad_ticket(user.id, payload.ticket)
 
 
 class CreateScenarioPayload(BaseModel):
@@ -24,11 +39,14 @@ class CreateScenarioPayload(BaseModel):
 @router.get("/home")
 async def get_home(language: str = "en", user: AuthUser | None = Depends(get_optional_user)) -> dict:
     lang_code = language if language in LANGUAGES else "en"
+    quota = None
     if user is None:
         progress_map = {}
         scenarios = []
         stats = {"streak_days": 0, "today_sentences": 0, "learned_sentences": 0}
     else:
+        await touch_user_active(user.id)
+        quota = await get_user_quota(user.id)
         progress_map, scenarios = await _load_user_home(user.id, lang_code)
         stats = await get_summary_stats(user_id=user.id)
 
@@ -54,6 +72,7 @@ async def get_home(language: str = "en", user: AuthUser | None = Depends(get_opt
         )
 
     return {
+        "quota": quota,
         "guest": user is None,
         "language": lang_code,
         "languages": lang_list,

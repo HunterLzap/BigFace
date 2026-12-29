@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import AsyncIterator
 
@@ -8,17 +9,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.config import BASE_CONFIG
-from app.db import get_db, init_db
+from app.config import BASE_CONFIG, RuntimeConfig
+from app.db import get_db, init_db, record_api_log
 from app.engines.cascaded import (
     CascadedEngine,
     build_windowed_messages,
     pop_complete_sentences,
 )
 from app.levels import LANGUAGES, build_system_prompt
+from app.providers import ResilientLLM, build_chat_llm_provider, build_review_llm_provider
+from app.providers import llm_openai
 from app.providers.base import ASRProvider, LLMChunk, LLMProvider, TTSProvider, TokenUsage
-from app.routers import admin, auth, call_ws, home, sessions
-from app.services import hint
+from app.routers import admin, auth, call_ws, drills, home, sessions
+from app.services import hint, quota
 from app.services.drill import get_drills_for_language, score_drill_answer
 from app.services.review import generate_or_get_review
 from app.services.stats import get_summary_stats, get_token_usage_stats
@@ -340,8 +343,10 @@ async def wechat_client(tmp_path, monkeypatch):
     monkeypatch.setattr(BASE_CONFIG, "access_code", "")
     await init_db()
     app = FastAPI()
+    app.include_router(admin.router)
     app.include_router(auth.router)
     app.include_router(home.router)
+    app.include_router(drills.router)
     app.include_router(sessions.router)
 
     def exchange(request):
@@ -410,6 +415,7 @@ async def test_guest_home_and_wechat_isolation(wechat_client):
     response = await client.get("/api/home")
     assert response.status_code == 200
     guest = response.json()
+    assert guest['quota'] is None
     assert guest["guest"] and guest["scenarios"] == []
     assert guest["stats"] == {"streak_days": 0, "today_sentences": 0, "learned_sentences": 0}
     assert len(guest["languages"]) == 10
@@ -527,6 +533,7 @@ def test_roleplay_does_not_speak_learner_opening():
 
 async def test_call_bank_reselection_and_opening(tmp_path, monkeypatch):
     monkeypatch.setattr(BASE_CONFIG, "db_path", str(tmp_path / "call.db"))
+    monkeypatch.setattr(BASE_CONFIG, "default_daily_turn_limit", 5)
     monkeypatch.setattr(BASE_CONFIG, "access_code", "")
     await init_db()
     app = FastAPI()
@@ -577,5 +584,319 @@ async def test_call_bank_reselection_and_opening(tmp_path, monkeypatch):
             ws.send_json({"type": "text_commit", "text": "好的"})
             assert receive_turn(ws) == "How does entanglement work?"
             assert llm.complete_calls == 2
+            ws.send_bytes(b"x" * (5 * 1024 * 1024 + 1))
+            assert ws.receive_json() == {"type": "error", "message": "单次录音过长，请分段发言"}
+            assert ws.receive_json()["state"] == "idle"
+            ws.send_json({"type": "text_commit", "text": "再试一次"})
+            blocked = ws.receive_json()
+            assert blocked["type"] == "quota_exceeded" and blocked["quota"]["used_today"] == 5
+            assert ws.receive_json()["state"] == "idle"
+            ws.send_json({"type": "end_call"})
+            assert ws.receive_json()["type"] == "call_ended"
+            denied = client.post("/api/sessions", json={"mode": "exam"})
+            assert denied.status_code == 429 and denied.json()["detail"]["code"] == "QUOTA_EXCEEDED"
         detail = client.get(f"/api/sessions/{sid}").json()
         assert detail["session"]["scenario_title"] == "量子纠缠"
+
+
+async def test_storage_migration_pragmas_and_retention(tmp_path):
+    path = str(tmp_path / "old.db")
+    conn = await get_db(path)
+    try:
+        for name, value in [("busy_timeout", 5000), ("foreign_keys", 1)]:
+            assert (await conn.execute_fetchall(f"PRAGMA {name}"))[0][0] == value
+        await conn.executescript("""
+            CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT, password_hash TEXT, created_at TEXT);
+            INSERT INTO users VALUES ('old','legacy','hash','2020-01-01');
+        """)
+        await conn.close()
+        await init_db(path)
+        conn = await get_db(path)
+        assert (await conn.execute_fetchall("PRAGMA journal_mode"))[0][0] == "wal"
+        await conn.executescript("""
+            INSERT INTO api_logs(kind,model,status) VALUES ('llm','recent','ok');
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10198)
+            INSERT INTO api_logs(kind,model,status,created_at) SELECT 'llm','old','ok','2020-01-01' FROM n;
+        """)
+        await record_api_log("llm", "new", "ok", db_path=path)
+        assert (await conn.execute_fetchall("SELECT COUNT(*) FROM api_logs"))[0][0] == 10001
+        await record_api_log("llm", "new", "ok", db_path=path)
+        await init_db(path)
+        assert (await conn.execute_fetchall("SELECT COUNT(*) FROM api_logs"))[0][0] == 10001
+        assert tuple((await conn.execute_fetchall("SELECT username,status,daily_turn_limit,last_active_at FROM users"))[0]) == (
+            "legacy", "active", None, None)
+        indexes = {r[0] for r in await conn.execute_fetchall("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert {"idx_sessions_user", "idx_drill_mistakes_user", "idx_user_sessions_user",
+                "idx_api_logs_kind_created"} <= indexes
+    finally:
+        await conn.close()
+
+
+def test_config_limits_and_review_provider(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_CONCURRENCY", "invalid")
+    monkeypatch.setenv("DEFAULT_DAILY_TURN_LIMIT", "-3")
+    monkeypatch.setenv("AD_DAILY_MAX_VIEWS", "90")
+    monkeypatch.setenv("AD_REWARD_TURNS", "0")
+    cfg = RuntimeConfig.from_env()
+    assert (cfg.llm_max_concurrency, cfg.default_daily_turn_limit, cfg.ad_daily_max_views, cfg.ad_reward_turns) == (10, 0, 50, 1)
+    cfg = RuntimeConfig().with_overrides({"llm_max_concurrency": "200", "default_daily_turn_limit": "10001",
+                                          "ad_reward_turns": "999", "ad_daily_max_views": "-1"})
+    assert (cfg.llm_max_concurrency, cfg.default_daily_turn_limit, cfg.ad_reward_turns, cfg.ad_daily_max_views) == (100, 10000, 200, 0)
+    assert build_chat_llm_provider(cfg).fallback is None
+    assert isinstance(build_review_llm_provider(cfg), ResilientLLM)
+    cfg.review_llm_model = "review"
+    assert build_review_llm_provider(cfg).model == "review"
+
+
+async def test_admin_llm_target_credentials(wechat_client, monkeypatch):
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
+    monkeypatch.setattr(BASE_CONFIG, "llm_api_key", "primary-key")
+    monkeypatch.setattr(BASE_CONFIG, "fallback_llm_api_key", "")
+    url = "/api/admin/test/llm"
+    settings = {"fallback_llm_base_url": "https://backup.example/v1", "fallback_llm_model": "alt"}
+    await wechat_client.put("/api/admin/settings", json=settings)
+    calls = []
+
+    def exchange(request):
+        calls.append((request.url.host, request.headers["Authorization"], json.loads(request.content)["model"]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(exchange)) as upstream:
+        monkeypatch.setattr(llm_openai, "get_http_client", lambda: upstream)
+        payload = {"target": "fallback", "api_key": ""}
+        denied = await wechat_client.post(url, json=payload)
+        assert denied.status_code == 400 and denied.json() == {"detail": "请填写备用模型的接口地址、模型与 API Key"}
+        assert (await wechat_client.post(url, json={"target": "unknown"})).status_code == 422
+        assert not calls
+        await wechat_client.put("/api/admin/settings", json={"fallback_llm_api_key": "backup-key"})
+        assert (await wechat_client.post(url, json=payload)).status_code == 200
+        assert calls == [("backup.example", "Bearer backup-key", "alt")]
+        assert (await wechat_client.post(url, json={})).status_code == 200
+        assert calls[-1][1] == "Bearer primary-key"
+
+
+async def test_drill_audio_size_limit(wechat_client, monkeypatch):
+    await wechat_client.post("/api/auth/wechat", json={"code": "one"})
+    monkeypatch.setattr(drills, "build_asr_provider", lambda cfg: FakeASR())
+    data = {"question_id": next(iter(drills.DRILL_BY_ID))}
+    audio = b"x" * (5 * 1024 * 1024)
+    url = "/api/drills/score-audio"
+    oversized = await wechat_client.post(url, data=data, files={"file": ("clip.webm", audio + b"x")})
+    assert oversized.status_code == 413 and oversized.json() == {"detail": "单次录音过长，请控制在 5MB 以内"}
+    assert (await wechat_client.post(url, data=data, files={"file": ("clip.webm", audio)})).status_code == 200
+
+
+async def test_upstream_fallback_metrics_and_no_replay(wechat_client, monkeypatch):
+    cfg = RuntimeConfig(llm_api_key="primary", fallback_llm_base_url="https://backup.example/v1",
+                        fallback_llm_api_key="backup", fallback_llm_model="backup")
+    llm = build_chat_llm_provider(cfg)
+    calls = []
+
+    def exchange(request):
+        body = json.loads(request.content)
+        calls.append(body["model"])
+        if body["model"] != "backup":
+            return httpx.Response(429 if body["stream"] else 503)
+        if body["stream"]:
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n')
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(exchange)) as upstream:
+        monkeypatch.setattr(llm_openai, "get_http_client", lambda: upstream)
+        assert [c.delta async for c in llm.stream_chat([])] == ["hello"]
+        assert (await llm.complete([], json_mode=True))[0] == "ok"
+    assert calls == [cfg.llm_model, "backup"] * 2
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
+    data = (await wechat_client.get("/api/admin/settings")).json()["dashboard"]["upstream_today"]
+    assert data == {"llm_total": 4, "llm_ok": 2, "llm_error": 2, "llm_fallback": 2,
+                    "llm_rate_limited": 1, "llm_success_rate": 50, "llm_avg_latency_ms": data["llm_avg_latency_ms"]}
+
+    class Broken(FakeLLM):
+        async def stream_chat(self, *args, **kwargs):
+            yield LLMChunk(usage=TokenUsage())
+            for token in self.stream_tokens:
+                yield LLMChunk(delta=token)
+            raise httpx.ReadTimeout("timeout")
+
+        async def complete(self, *args, **kwargs):
+            raise RuntimeError("unavailable")
+
+    primary = Broken()
+    llm = ResilientLLM(primary, FakeLLM(["backup"], "backup"), 1)
+    assert [c.delta async for c in llm.stream_chat([])] == ["backup", ""]
+    assert (await llm.complete([]))[0] == "backup"
+    primary.stream_tokens = ["partial"]
+    seen = []
+    with pytest.raises(httpx.ReadTimeout):
+        async for item in llm.stream_chat([]):
+            seen.append(item.delta)
+    assert seen == ["", "partial"]
+
+
+async def test_global_concurrency_resize_and_timeout(monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Waiting(FakeLLM):
+        async def complete(self, *args, **kwargs):
+            started.set()
+            await release.wait()
+            return "done", TokenUsage()
+
+    task = asyncio.create_task(ResilientLLM(Waiting(), None, 1).complete([]))
+    await started.wait()
+    other = ResilientLLM(FakeLLM(complete_reply="ok"), None, 1)
+    timeout = asyncio.timeout
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "timeout", lambda seconds: timeout(0.01))
+        with pytest.raises(RuntimeError, match="当前练习人数较多"):
+            await other.complete([])
+    other.max_concurrency = 2
+    assert (await other.complete([]))[0] == "ok"
+    release.set()
+    await task
+    other.max_concurrency = 1
+    assert (await other.complete([]))[0] == "ok"
+
+
+async def test_ad_claim_ownership_expiry_and_concurrent_cap(wechat_client, monkeypatch):
+    client = wechat_client
+    prepare, claim = "/api/quota/ad/prepare", "/api/quota/ad/claim"
+    assert (await client.post(prepare)).status_code == 401
+    assert (await client.post(claim, json={"ticket": "fake"})).status_code == 401
+    monkeypatch.setattr(BASE_CONFIG, "ad_unit_id", "")
+    first = (await client.post("/api/auth/wechat", json={"code": "one"})).json()
+    assert (await client.post(prepare)).status_code == 400
+    monkeypatch.setattr(BASE_CONFIG, "ad_unit_id", "ad-id")
+    monkeypatch.setattr(BASE_CONFIG, "ad_daily_max_views", 2)
+    monkeypatch.setattr(BASE_CONFIG, "ad_reward_turns", 15)
+    monkeypatch.setattr(BASE_CONFIG, "default_daily_turn_limit", 30)
+    old = (await client.post(prepare)).json()["ticket"]
+    assert (await client.post(claim, json={"ticket": old})).json()["detail"] == "请完整观看广告后再领取"
+    ticket = (await client.post(prepare)).json()["ticket"]
+    monkeypatch.setattr(quota, "AD_MIN_WAIT_SECONDS", 0)
+    assert (await client.post(claim, json={"ticket": old})).status_code == 400
+    await client.post("/api/auth/wechat", json={"code": "other"})
+    assert (await client.post(claim, json={"ticket": ticket})).status_code == 400
+    other = (await client.post(prepare)).json()["ticket"]
+    client.headers["X-User-Token"] = first["token"]
+    conn = await get_db()
+    try:
+        assert await conn.execute_fetchall("SELECT 1 FROM ad_claim_tickets WHERE ticket=?", (ticket,))
+        await conn.execute("UPDATE ad_claim_tickets SET created_at=created_at-601 WHERE ticket=?", (ticket,))
+        await conn.commit()
+    finally:
+        await conn.close()
+    assert (await client.post(claim, json={"ticket": ticket})).status_code == 400
+    for _ in range(2):
+        ticket = (await client.post(prepare)).json()["ticket"]
+        responses = await asyncio.gather(*(client.post(claim, json={"ticket": ticket}) for _ in range(2)))
+        assert sorted(r.status_code for r in responses) == [200, 400]
+    assert (await client.post(claim, json={"ticket": other})).status_code == 400
+    assert (await client.post(prepare)).status_code == 429
+    assert (await client.get("/api/home")).json()["quota"] == {
+        "used_today": 0, "base_limit": 30, "bonus_today": 30, "total_limit": 60, "remaining": 60,
+        "unlimited": False, "ad_enabled": True, "ad_unit_id": "ad-id", "ad_reward_turns": 15,
+        "ad_views_today": 2, "ad_daily_max_views": 2, "can_watch_ad": False,
+    }
+
+
+async def test_admin_settings_users_dashboard_and_disable(wechat_client, monkeypatch):
+    client = wechat_client
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "admin")
+    users, settings = "/api/admin/users", "/api/admin/settings"
+    assert (await client.get(users)).status_code == 401
+    assert (await client.patch(users + "/x", json={"status": "disabled"})).status_code == 401
+    client.headers["X-Admin-Password"] = "admin"
+    values = dict(fallback_llm_base_url="https://backup.example", fallback_llm_model="alt",
+                  llm_max_concurrency=4, default_daily_turn_limit=1, ad_unit_id="ad",
+                  ad_daily_max_views=3, ad_reward_turns=9)
+    response = await client.put(settings, json={**values, "fallback_llm_api_key": "secret-backup-key"})
+    assert "secret-backup-key" not in response.text
+    cfg = (await client.put(settings, json={"fallback_llm_api_key": ""})).json()["config"]
+    assert values.items() <= cfg.items() and cfg["fallback_llm_has_key"] and cfg["fallback_llm_api_key_masked"]
+    password = {"username": "Alice", "password": "12345"}
+    await client.post(users, json=password)
+    alice = (await client.post("/api/auth/login", json=password)).json()
+    wx = (await client.post("/api/auth/wechat", json={"code": "one"})).json()
+    uid = wx["user"]["id"]
+    path = users + "/" + uid
+    await client.get("/api/home")
+    conn = await get_db()
+    try:
+        await conn.execute("""INSERT INTO sessions(id,user_id,language,scenario_title,level,prompt_tokens,completion_tokens)
+                              VALUES ('s',?,'en','test',1,80,20)""", (uid,))
+        await conn.executescript("""
+            INSERT INTO turns(session_id,turn_index,role,transcript) VALUES ('s',1,'user','hi'),('s',2,'assistant','hey');
+            INSERT INTO turns(session_id,turn_index,role,transcript,created_at)
+            VALUES ('s',3,'user','old',datetime('now','-2 days'));
+        """)
+    finally:
+        await conn.close()
+    assert (await client.post("/api/sessions", json={})).status_code == 429
+    assert (await client.patch(path, json={"daily_turn_limit": -1})).status_code == 422
+    assert (await client.patch(path, json={"status": "invalid"})).status_code == 422
+    assert (await client.patch(path, json={"daily_turn_limit": 0})).json()["user"]["effective_daily_limit"] == 0
+    balance = (await client.get("/api/home")).json()["quota"]
+    assert balance["unlimited"] and balance["remaining"] == 999999 and balance["total_limit"] == 0
+    reset = (await client.patch(path, json={"reset_daily_limit": True})).json()["user"]
+    assert reset["daily_turn_limit"] is None and reset["effective_daily_limit"] == 1
+    assert reset["last_active_at"] and reset["turns_today"] == 1 and reset["total_tokens"] == 100
+    dashboard = (await client.get(settings)).json()["dashboard"]
+    assert dashboard["overview"] == dict(total_users=2, wechat_users=1, active_users_today=1, new_users_today=2,
+                                         sessions_today=1, turns_today=1, tokens_today=100, ad_views_today=0)
+    dates = [day["date"] for day in dashboard["daily_7d"]]
+    assert len(dates) == 7 and dates == sorted(set(dates))
+    assert dashboard["daily_7d"][-3]["turns"] == 1
+    assert dashboard["languages"] == [dict(code="en", name=LANGUAGES["en"].name, sessions=1, turns=2)]
+    assert dashboard["top_users"][0]["id"] == uid
+    page = (await client.get(users, params={"page": 2, "page_size": 1})).json()
+    assert page["total"] == 2 and len(page["items"]) == 1
+    for account, url, body in [(wx, "/api/auth/wechat", {"code": "one"}), (alice, "/api/auth/login", password)]:
+        target = users + "/" + account["user"]["id"]
+        assert (await client.patch(target, json={"status": "disabled"})).json()["user"]["status"] == "disabled"
+        denied = await client.post(url, json=body)
+        assert denied.status_code == 403 and denied.json()["detail"] == "该账号已被停用"
+        headers = {"X-User-Token": account["token"]}
+        for method, endpoint, payload in [
+            ("GET", "/api/sessions", None), ("GET", "/api/drills", None), ("GET", "/api/voices", None),
+            ("POST", "/api/quota/ad/prepare", None), ("POST", "/api/quota/ad/claim", {"ticket": "x"}),
+            ("POST", "/api/scenarios", {"title": "test"}),
+        ]:
+            response = await client.request(method, endpoint, headers=headers, json=payload)
+            assert response.status_code == 403 and response.json() == {"detail": "该账号已被停用"}
+        status = (await client.get("/api/auth/status", headers=headers)).json()
+        assert status["disabled"] and not status["authenticated"] and status["user"] is None
+        assert (await client.get("/api/home", headers=headers)).json()["guest"]
+        app = FastAPI()
+        app.include_router(call_ws.router)
+        with TestClient(app) as ws_client, ws_client.websocket_connect("/ws/call/s", headers=headers) as ws:
+            message = ws.receive()
+            assert message["type"] == "websocket.close" and message["code"] == 4403
+        await client.patch(target, json={"status": "active"})
+        assert (await client.get("/api/sessions", headers=headers)).status_code == 200
+    page = (await client.get(users, params=dict(q="ali", auth_type="password", status="active", page_size=150))).json()
+    assert page["total"] == 1 and page["page_size"] == 100 and page["items"][0]["username"] == "Alice"
+
+
+async def test_concurrent_last_turn_and_ad_recovery(wechat_client, monkeypatch):
+    monkeypatch.setattr(BASE_CONFIG, "default_daily_turn_limit", 1)
+    monkeypatch.setattr(BASE_CONFIG, "ad_unit_id", "unit")
+    monkeypatch.setattr(BASE_CONFIG, "ad_reward_turns", 2)
+    monkeypatch.setattr(BASE_CONFIG, "ad_daily_max_views", 1)
+    monkeypatch.setattr(quota, "AD_MIN_WAIT_SECONDS", 0)
+    client = wechat_client
+    uid = (await client.post("/api/auth/wechat", json={"code": "one"})).json()["user"]["id"]
+    session_ids = [(await client.post("/api/sessions", json={"mode": mode})).json()["session_id"]
+                   for mode in ("practice", "exam")]
+    results = await asyncio.gather(*(call_ws._save_turn(sid, 0, "user", "hello", uid, BASE_CONFIG)
+                                     for sid in session_ids))
+    assert results.count(None) == 1
+    assert next(r for r in results if r)["remaining"] == 0
+    assert (await client.post("/api/sessions", json={})).status_code == 429
+    ticket = (await client.post("/api/quota/ad/prepare")).json()["ticket"]
+    awarded = (await client.post("/api/quota/ad/claim", json={"ticket": ticket})).json()
+    assert awarded["quota"]["remaining"] == 2 and awarded["reward_turns"] == 2
+    assert (await client.post("/api/sessions", json={})).status_code == 200
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
+    dashboard = (await client.get("/api/admin/settings")).json()["dashboard"]
+    assert dashboard["daily_7d"][-1]["ad_views"] == dashboard["overview"]["ad_views_today"] == 1

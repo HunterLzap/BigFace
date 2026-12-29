@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from ..db import get_db
+from ..levels import LANGUAGES
 
 
 async def get_summary_stats(db_path: str | None = None, user_id: str = "default") -> dict[str, Any]:
@@ -113,3 +114,104 @@ async def get_token_usage_stats(db_path: str | None = None) -> dict[str, Any]:
         }
     finally:
         await conn.close()
+
+
+_AUTH_TYPE = "CASE WHEN u.wechat_openid IS NOT NULL THEN 'wechat' ELSE 'password' END"
+_USER_STATS = f"""
+    SELECT u.id, u.username, {_AUTH_TYPE} AS auth_type, u.status,
+           (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions_count,
+           (SELECT COUNT(*) FROM sessions s JOIN turns t ON s.id = t.session_id
+            WHERE s.user_id = u.id AND t.role = 'user'
+              AND date(t.created_at,'localtime') = date('now','localtime')) AS turns_today,
+           (SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0)
+            FROM sessions s WHERE s.user_id = u.id) AS total_tokens
+"""
+
+
+async def admin_users(conn, default_limit: int, q="", auth_type="", status="", page=1, page_size=20,
+                      user_id: str | None = None) -> dict:
+    filters, args = [], []
+    if user_id is not None:
+        filters.append("u.id = ?")
+        args.append(user_id)
+    if q.strip():
+        filters.append("(instr(lower(u.username), lower(?)) OR instr(lower(u.id), lower(?)))")
+        args.extend([q.strip(), q.strip()])
+    if auth_type:
+        filters.append(f"{_AUTH_TYPE} = ?")
+        args.append(auth_type)
+    if status:
+        filters.append("u.status = ?")
+        args.append(status)
+    where = " WHERE " + " AND ".join(filters) if filters else ""
+    total = (await conn.execute_fetchall("SELECT COUNT(*) FROM users u" + where, args))[0][0]
+    rows = await conn.execute_fetchall(_USER_STATS + f""",
+            u.daily_turn_limit, COALESCE(u.daily_turn_limit, ?) AS effective_daily_limit,
+            COALESCE(g.ad_views,0) AS ad_views_today, u.last_active_at, u.created_at
+        FROM users u LEFT JOIN daily_quota_grants g
+            ON g.user_id = u.id AND g.grant_date = date('now','localtime')
+        {where}
+        ORDER BY u.created_at DESC, u.id LIMIT ? OFFSET ?
+    """, (default_limit, *args, page_size, (page - 1) * page_size))
+    return {"total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
+
+
+async def admin_dashboard(conn) -> dict:
+    rows = await conn.execute_fetchall("""
+        WITH RECURSIVE days(d) AS (
+            SELECT date('now','localtime','-6 days')
+            UNION ALL SELECT date(d,'+1 day') FROM days WHERE d < date('now','localtime')
+        ), activity AS (
+            SELECT activity_date d, user_id FROM daily_user_activity
+            UNION SELECT date(last_active_at), id FROM users WHERE last_active_at IS NOT NULL
+            UNION SELECT date(started_at,'localtime'), user_id FROM sessions
+                  WHERE user_id != 'default' AND started_at >= datetime('now','-7 days')
+        ), active AS (
+            SELECT d, COUNT(*) active_users FROM activity GROUP BY d
+        ), calls AS (
+            SELECT date(started_at,'localtime') d, COUNT(*) sessions,
+                   SUM(prompt_tokens + completion_tokens) tokens
+            FROM sessions WHERE started_at >= datetime('now','-7 days') GROUP BY d
+        ), spoken AS (
+            SELECT date(created_at,'localtime') d, COUNT(*) turns FROM turns
+            WHERE role = 'user' AND created_at >= datetime('now','-7 days') GROUP BY d
+        ), signups AS (
+            SELECT date(created_at,'localtime') d, COUNT(*) new_users FROM users
+            WHERE created_at >= datetime('now','-7 days') GROUP BY d
+        )
+        SELECT days.d AS date, COALESCE(new_users,0) new_users,
+               COALESCE(active_users,0) active_users,
+               COALESCE(sessions,0) sessions, COALESCE(turns,0) turns, COALESCE(tokens,0) tokens,
+               (SELECT COALESCE(SUM(ad_views),0) FROM daily_quota_grants WHERE grant_date = days.d) ad_views
+        FROM days LEFT JOIN active USING(d) LEFT JOIN calls USING(d) LEFT JOIN spoken USING(d) LEFT JOIN signups USING(d)
+        ORDER BY days.d
+    """)
+    daily = [dict(row) for row in rows]
+    overview = dict((await conn.execute_fetchall("""
+        SELECT COUNT(*) total_users, COUNT(wechat_openid) wechat_users FROM users
+    """))[0])
+    overview.update({f"{key}_today": value for key, value in daily[-1].items() if key != "date"})
+    upstream = dict((await conn.execute_fetchall("""
+        SELECT COUNT(*) FILTER (WHERE status != 'fallback') llm_total,
+               COUNT(*) FILTER (WHERE status = 'ok') llm_ok,
+               COUNT(*) FILTER (WHERE status = 'error') llm_error,
+               COUNT(*) FILTER (WHERE status != 'fallback' AND detail LIKE '%429%') llm_rate_limited,
+               COUNT(*) FILTER (WHERE status = 'fallback') llm_fallback,
+               COALESCE(ROUND(AVG(latency_ms) FILTER (WHERE status != 'fallback'), 1),0) llm_avg_latency_ms
+        FROM api_logs WHERE kind = 'llm' AND created_at >= date('now','localtime')
+          AND created_at < date('now','localtime','+1 day')
+    """))[0])
+    upstream["llm_success_rate"] = round(100 * upstream["llm_ok"] / max(1, upstream["llm_total"]), 1)
+    languages = []
+    for row in await conn.execute_fetchall("""
+        SELECT language code, COUNT(*) sessions,
+               SUM((SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND role = 'user')) turns
+        FROM sessions s GROUP BY language ORDER BY sessions DESC, language
+    """):
+        code = row["code"]
+        languages.append({**dict(row), "name": LANGUAGES[code].name if code in LANGUAGES else code})
+    top = await conn.execute_fetchall(_USER_STATS + """
+        FROM users u ORDER BY total_tokens DESC, sessions_count DESC, u.id LIMIT 10
+    """)
+    return {"overview": overview, "daily_7d": daily, "upstream_today": upstream,
+            "languages": languages, "top_users": [dict(row) for row in top]}

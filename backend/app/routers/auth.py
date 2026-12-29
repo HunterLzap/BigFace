@@ -44,6 +44,8 @@ async def auth_status(request: Request) -> dict:
             or request.query_params.get("token")
         )
         user = await resolve_user_by_token(token)
+        if user and user.status == "disabled":
+            return {"mode": "user", "required": True, "authenticated": False, "user": None, "disabled": True}
         return {
             "mode": "user",
             "required": True,
@@ -141,10 +143,12 @@ async def wechat_login(payload: WechatLoginPayload, response: Response) -> dict:
 
 async def _create_session(conn, row, response: Response) -> dict:
     token = secrets.token_urlsafe(32)
-    await conn.execute(
-        "INSERT INTO user_sessions (token, user_id) VALUES (?, ?)",
+    cursor = await conn.execute(
+        "INSERT INTO user_sessions (token, user_id) SELECT ?, id FROM users WHERE id = ? AND status = 'active'",
         (token, row["id"]),
     )
+    if not cursor.rowcount:
+        raise HTTPException(status_code=403, detail="该账号已被停用")
     await conn.commit()
     response.set_cookie(
         key="bigface_token",

@@ -169,13 +169,31 @@
   </view>
 
   <view wx:if="{{loginOpen}}" class="mask" bindtap="closeLogin">
-    <view class="drawer login-drawer" catchtap="noop">
+    <view class="drawer prompt-drawer" catchtap="noop">
       <view class="drawer-title">登录大面试官</view>
-      <view class="login-copy">使用微信登录后开始练习并同步学习记录</view>
+      <view class="prompt-copy">使用微信登录后开始练习并同步学习记录</view>
       <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onWechatLogin">
         {{loggingIn ? '登录中…' : '微信一键登录'}}
       </view>
-      <view class="login-cancel" bindtap="closeLogin">暂不登录</view>
+      <view class="prompt-cancel" bindtap="closeLogin">暂不登录</view>
+    </view>
+  </view>
+
+  <view wx:if="{{quotaOpen}}" class="mask" bindtap="closeQuota">
+    <view class="drawer prompt-drawer" catchtap="noop">
+      <view class="drawer-title">今日对话额度已用完</view>
+      <block wx:if="{{canWatchAd}}">
+        <view class="prompt-copy">观看短视频可再领 {{quota.ad_reward_turns}} 句对话</view>
+        <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onWatchAd">
+          {{watchingAd ? '请稍候…' : '看视频领 +' + quota.ad_reward_turns + ' 句'}}
+        </view>
+        <view class="prompt-cancel" bindtap="goDrill">去日常快练</view>
+      </block>
+      <block wx:else>
+        <view class="prompt-copy">明天自动恢复免费额度，也可以先试试日常快练</view>
+        <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="goDrill">去日常快练</view>
+      </block>
+      <view class="prompt-cancel" bindtap="closeQuota">{{canWatchAd ? '稍后再说' : '我知道了'}}</view>
     </view>
   </view>
 </view>

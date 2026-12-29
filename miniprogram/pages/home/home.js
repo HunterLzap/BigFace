@@ -1,4 +1,5 @@
 const api = require('../../utils/api')
+const { quotaState, watchRewardedAd } = require('../../utils/ad')
 
 Page({
   data: {
@@ -13,6 +14,9 @@ Page({
     stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
     practiceMode: 'ai',
     starting: false,
+    ...quotaState(null),
+    quotaOpen: false,
+    watchingAd: false,
     levelDrawerOpen: false,
     settingsOpen: false,
     prefs: api.loadPrefs(),
@@ -27,7 +31,7 @@ Page({
   },
 
   onShow() {
-    if (this.data.loggingIn) return
+    if (this.data.loggingIn || this.data.watchingAd) return
     const prefs = api.loadPrefs()
     this.setData({
       prefs,
@@ -40,6 +44,10 @@ Page({
     const token = api.getToken()
     const status = await api.authStatus().catch(() => null)
     if (token !== api.getToken() || this.data.loggingIn) return
+    if (status && status.disabled) {
+      api.saveAuth('', '')
+      wx.showToast({ title: '该账号已被停用', icon: 'none' })
+    }
     if (!status || !status.authenticated) this.resetGuest()
     try {
       await this.loadHome(this.data.language, status)
@@ -48,10 +56,18 @@ Page({
     }
   },
 
+  handleForbidden(err) {
+    this.resetGuest()
+    wx.showToast({ title: err.message || '该账号已被停用', icon: 'none' })
+  },
+
   resetGuest() {
+    this.pendingQuotaAction = null
     const progress = { current_level: 1, completed_slots: 0, slots_per_level: 3, exam_ready: false }
     this.setData({
       authenticated: false,
+      ...quotaState(null),
+      quotaOpen: false,
       username: '',
       selectedLevel: 1,
       progress,
@@ -81,6 +97,7 @@ Page({
 
     this.setData({
       authenticated,
+      ...quotaState(authenticated ? data.quota : null),
       username: authenticated ? (status.user ? status.user.username : api.getUsername()) : '',
       language: data.language,
       currentLangName: activeLang ? activeLang.native_name : 'English',
@@ -128,6 +145,7 @@ Page({
       this.setData({ loginOpen: false })
       if (action) action()
     } catch (err) {
+      if (err && err.code === 'FORBIDDEN') return this.handleForbidden(err)
       const msg = err && err.message && !err.errMsg ? err.message : '微信登录失败，请稍后重试'
       wx.showToast({ title: msg, icon: 'none' })
     } finally {
@@ -154,6 +172,7 @@ Page({
       })
     } catch (err) {
       if (err && err.code === 'UNAUTHORIZED') this.resetGuest()
+      if (err && err.code === 'FORBIDDEN') this.handleForbidden(err)
     }
   },
 
@@ -213,12 +232,49 @@ Page({
       if (err && err.code === 'UNAUTHORIZED') {
         this.resetGuest()
         this.requireLogin(() => this._launchSession(level, mode))
+      } else if (err && err.code === 'QUOTA_EXCEEDED') {
+        this.pendingQuotaAction = () => this._launchSession(level, mode)
+        this.setData({ ...quotaState(err.quota || this.data.quota), quotaOpen: true })
+      } else if (err && err.code === 'FORBIDDEN') {
+        this.handleForbidden(err)
       } else {
         wx.showToast({ title: (err && err.message) || '接通失败', icon: 'none' })
       }
     } finally {
       this.setData({ starting: false })
     }
+  },
+
+  closeQuota() {
+    if (this.data.watchingAd) return
+    this.pendingQuotaAction = null
+    this.setData({ quotaOpen: false })
+  },
+
+  goDrill() {
+    if (this.data.watchingAd) return
+    this.closeQuota()
+    this.setData({ practiceMode: 'drill' })
+    return this.onStart()
+  },
+
+  async onWatchAd() {
+    if (!this.data.quotaOpen || !this.data.canWatchAd || this.data.watchingAd) return
+    this.setData({ watchingAd: true })
+    const result = await watchRewardedAd(this.data.quota.ad_unit_id)
+    this.setData({ watchingAd: false })
+    if (!this.data.quotaOpen) return
+    if (result.code === 'UNAUTHORIZED') {
+      this.resetGuest()
+      this.closeQuota()
+      return this.openLogin()
+    }
+    if (result.code === 'FORBIDDEN') return this.handleForbidden(result)
+    if (!result.rewarded) return wx.showToast({ title: result.message, icon: 'none' })
+    const action = this.pendingQuotaAction
+    this.closeQuota()
+    this.setData(quotaState(result.quota))
+    if (action) return action()
   },
 
   goHistory() {

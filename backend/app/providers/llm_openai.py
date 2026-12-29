@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
+from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from ..db import record_api_log
@@ -29,6 +31,12 @@ def parse_usage(raw_usage: dict | None) -> TokenUsage:
         cached_tokens=cached_tokens,
         completion_tokens=completion_tokens,
     )
+
+
+class UpstreamError(RuntimeError):
+    def __init__(self, status_code: int, text: str):
+        self.status_code = status_code
+        super().__init__(f"LLM 请求失败 HTTP {status_code}: {text}")
 
 
 class OpenAICompatibleLLM(LLMProvider):
@@ -88,7 +96,7 @@ class OpenAICompatibleLLM(LLMProvider):
                         latency_ms=int((time.perf_counter() - t0) * 1000),
                         detail=f"HTTP {resp.status_code}: {text}",
                     )
-                    raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {text}")
+                    raise UpstreamError(resp.status_code, text)
 
                 async for line in resp.aiter_lines():
                     if not line or not line.startswith("data:"):
@@ -124,7 +132,7 @@ class OpenAICompatibleLLM(LLMProvider):
                             else:
                                 delta_text = ""
 
-                    if delta_text:
+                    if delta_text.strip():
                         emitted_chars += len(delta_text)
                     if delta_text or usage:
                         yield LLMChunk(delta=delta_text, usage=usage)
@@ -192,7 +200,7 @@ class OpenAICompatibleLLM(LLMProvider):
                 latency_ms=latency_ms,
                 detail=f"HTTP {resp.status_code}: {err_txt}",
             )
-            raise RuntimeError(f"LLM 请求失败 ({resp.status_code}): {err_txt}")
+            raise UpstreamError(resp.status_code, err_txt)
 
         body = resp.json()
         choice = (body.get("choices") or [{}])[0]
@@ -212,3 +220,124 @@ class OpenAICompatibleLLM(LLMProvider):
             detail="" if content else "模型未输出正文",
         )
         return content, usage
+
+
+class _Slots:
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.semaphore = asyncio.Semaphore(limit)
+        self.retiring = 0
+
+    def resize(self, limit: int) -> None:
+        # On shrink retire permits as they return, leaving in-flight streams alone.
+        self.retiring += self.limit - limit
+        self.limit = limit
+        while self.retiring < 0:
+            self.semaphore.release()
+            self.retiring += 1
+
+    @asynccontextmanager
+    async def acquire(self):
+        try:
+            async with asyncio.timeout(15):
+                while True:
+                    await self.semaphore.acquire()
+                    if not self.retiring:
+                        break
+                    self.retiring -= 1
+        except TimeoutError:
+            raise RuntimeError("当前练习人数较多，请稍后再试") from None
+        try:
+            yield
+        finally:
+            self.semaphore.release()
+
+
+_slots: _Slots | None = None
+_slots_loop = None
+
+
+def _shared_slots(limit: int) -> _Slots:
+    global _slots, _slots_loop
+    loop = asyncio.get_running_loop()
+    if _slots is None or _slots_loop is not loop:
+        _slots = _Slots(limit)
+        _slots_loop = loop
+    elif _slots.limit != limit:
+        _slots.resize(limit)
+    return _slots
+
+
+@asynccontextmanager
+async def _attempt(provider: LLMProvider):
+    started = time.perf_counter()
+    try:
+        yield
+    except UpstreamError:
+        raise  # The HTTP response was already logged with its status and latency.
+    except Exception as exc:
+        code = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        detail = f"HTTP {code}" if code else type(exc).__name__
+        await record_api_log(kind="llm", model=getattr(provider, "model", ""), status="error",
+                             latency_ms=int((time.perf_counter() - started) * 1000), detail=detail)
+        raise
+
+
+class ResilientLLM(LLMProvider):
+    def __init__(self, primary: LLMProvider, fallback: LLMProvider | None, max_concurrency: int):
+        self.primary = primary
+        self.fallback = fallback
+        self.max_concurrency = max_concurrency
+
+    async def _switch(self, exc: Exception | None = None) -> LLMProvider:
+        code = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        if exc and (not self.fallback or (code and code not in (408, 429) and not 500 <= code < 600)):
+            raise exc
+        await record_api_log(kind="llm", model=getattr(self.primary, "model", ""), status="fallback",
+                             detail=f"fallback -> {getattr(self.fallback, 'model', '')}")
+        return self.fallback
+
+    async def stream_chat(self, messages, temperature=0.7, max_tokens=1024) -> AsyncIterator[LLMChunk]:
+        async with _shared_slots(self.max_concurrency).acquire():
+            emitted = False
+            pending = []
+            try:
+                async with _attempt(self.primary):
+                    async for chunk in self.primary.stream_chat(messages, temperature=temperature, max_tokens=max_tokens):
+                        if not emitted:
+                            if not chunk.delta.strip():
+                                pending.append(chunk)
+                                continue
+                            emitted = True
+                            for prefix in pending:
+                                yield prefix
+                        yield chunk
+                if emitted or not self.fallback:
+                    if not emitted:
+                        for chunk in pending:
+                            yield chunk
+                    return
+            except Exception as exc:
+                if emitted:
+                    raise
+                fallback = await self._switch(exc)
+            else:
+                fallback = await self._switch()
+            async with _attempt(fallback):
+                async for chunk in fallback.stream_chat(messages, temperature=temperature, max_tokens=max_tokens):
+                    yield chunk
+
+    async def complete(self, messages, temperature=0.3, max_tokens=2048, json_mode=False) -> tuple[str, TokenUsage]:
+        kwargs = dict(temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+        async with _shared_slots(self.max_concurrency).acquire():
+            try:
+                async with _attempt(self.primary):
+                    result = await self.primary.complete(messages, **kwargs)
+                if result[0].strip() or not self.fallback:
+                    return result
+            except Exception as exc:
+                fallback = await self._switch(exc)
+            else:
+                fallback = await self._switch()
+            async with _attempt(fallback):
+                return await fallback.complete(messages, **kwargs)

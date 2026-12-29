@@ -112,7 +112,10 @@ async def score_drill_audio(
     if not q:
         raise HTTPException(status_code=404, detail="题目不存在")
 
-    audio_bytes = await file.read()
+    max_bytes = 5 * 1024 * 1024
+    audio_bytes = await file.read(max_bytes + 1)
+    if len(audio_bytes) > max_bytes:
+        raise HTTPException(status_code=413, detail="单次录音过长，请控制在 5MB 以内")
     cfg = await load_runtime_config()
     asr = build_asr_provider(cfg)
     try:

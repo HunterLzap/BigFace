@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from ..auth import AuthUser, get_current_user
 from ..db import get_db, load_runtime_config
 from ..levels import LANGUAGES
+from ..services.quota import get_user_quota, touch_user_active
 from ..services.hint import get_reply_hints_cached
 from ..services.review import generate_or_get_review
 from ..services.translate import translate_turn_cached
@@ -33,6 +34,10 @@ async def create_session(
     level = max(1, min(6, payload.level))
     mode = "exam" if payload.mode == "exam" else "practice"
     cfg = await load_runtime_config()
+    await touch_user_active(user.id)
+    quota = await get_user_quota(user.id, cfg)
+    if not quota["unlimited"] and quota["remaining"] <= 0:
+        raise HTTPException(429, {"message": "今日对话额度已用完", "code": "QUOTA_EXCEEDED", "quota": quota})
 
     conn = await get_db()
     try:

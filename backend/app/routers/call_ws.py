@@ -7,11 +7,13 @@ import re
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ..auth import resolve_ws_user
+from ..config import RuntimeConfig
 from ..db import get_db, load_runtime_config
 from ..engines import build_voice_engine
 from ..engines.cascaded import CascadedEngine
 from ..levels import LANGUAGES, build_system_prompt, get_opening_line
 from ..providers.base import LLMProvider, TokenUsage
+from ..services.quota import get_user_quota, read_quota, touch_user_active
 from ..services.topic_bank import format_topic_for_roleplay, is_random_topic_request, pick_topic
 
 router = APIRouter(tags=["call"])
@@ -173,9 +175,17 @@ async def _load_session_context(session_id: str) -> tuple[dict, str, str | None,
         await conn.close()
 
 
-async def _save_turn(session_id: str, turn_index: int, role: str, transcript: str) -> None:
+async def _save_turn(session_id: str, turn_index: int, role: str, transcript: str,
+                     user_id: str | None = None, cfg: RuntimeConfig | None = None) -> dict | None:
     conn = await get_db()
     try:
+        if role == "user":
+            assert user_id is not None and cfg is not None
+            # Concurrent sockets can both pass the pre-ASR check. Serialize the final debit.
+            await conn.execute("BEGIN IMMEDIATE")
+            quota = await read_quota(conn, user_id, cfg)
+            if not quota["remaining"]:
+                return quota
         await conn.execute(
             """
             INSERT INTO turns (session_id, turn_index, role, transcript)
@@ -228,6 +238,9 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
         return
 
     await websocket.accept()
+    if ws_user.status == "disabled":
+        await websocket.close(code=4403)
+        return
     try:
         session, scenario_prompt, preset_opening, turns = await _load_session_context(session_id)
     except KeyError:
@@ -310,6 +323,10 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     pending_mime = "audio/webm"
     active_task: asyncio.Task | None = None
 
+    async def send_exhausted(quota: dict) -> None:
+        await websocket.send_json({"type": "quota_exceeded", "message": "今日对话额度已用完", "quota": quota})
+        await websocket.send_json({"type": "state", "state": "idle"})
+
     async def run_turn(audio_bytes: bytes | None, mime_type: str, text_input: str | None) -> None:
         nonlocal next_turn_index, setup_stage, scenario_title, scenario_prompt, system_prompt
         nonlocal pending_ai_opening
@@ -318,10 +335,13 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
         reply_acc = ""
 
         # Reload runtime config per turn so hot-swapped settings apply immediately
-        live_cfg = await load_runtime_config()
-        live_engine = build_voice_engine(live_cfg)
-
         try:
+            live_cfg = await load_runtime_config()
+            quota = await get_user_quota(ws_user.id, live_cfg)
+            if not quota["unlimited"] and quota["remaining"] <= 0:
+                return await send_exhausted(quota)
+            await touch_user_active(ws_user.id)
+            live_engine = build_voice_engine(live_cfg)
             # Two-stage Chinese topic negotiation before switching to target language
             if setup_stage in ("ask_topic", "confirm_topic") and isinstance(live_engine, CascadedEngine):
                 await websocket.send_json({"type": "state", "state": "thinking"})
@@ -338,8 +358,10 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                         return
 
                 user_turn_index = next_turn_index
+                blocked = await _save_turn(session_id, user_turn_index, "user", user_text, ws_user.id, live_cfg)
+                if blocked:
+                    return await send_exhausted(blocked)
                 next_turn_index += 1
-                await _save_turn(session_id, user_turn_index, "user", user_text)
                 await websocket.send_json(
                     {"type": "user_transcript", "turn_index": user_turn_index, "text": user_text}
                 )
@@ -450,8 +472,10 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     await websocket.send_json({"type": "state", "state": ev.state})
                 elif ev.kind == "user_transcript":
                     user_turn_index = next_turn_index
+                    blocked = await _save_turn(session_id, user_turn_index, "user", ev.text, ws_user.id, live_cfg)
+                    if blocked:
+                        return await send_exhausted(blocked)
                     next_turn_index += 1
-                    await _save_turn(session_id, user_turn_index, "user", ev.text)
                     history.append({"role": "user", "content": ev.text})
                     await websocket.send_json(
                         {"type": "user_transcript", "turn_index": user_turn_index, "text": ev.text}
@@ -502,6 +526,9 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
             if msg["type"] == "websocket.disconnect":
                 break
 
+            if ws_user.id != "default" and await resolve_ws_user(websocket) != ws_user:
+                await websocket.close(code=4403)
+                return
             if msg.get("text") is not None:
                 try:
                     data = json.loads(msg["text"])
@@ -538,6 +565,10 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     break
             elif msg.get("bytes") is not None:
                 audio_bytes = msg["bytes"]
+                if len(audio_bytes) > 5 * 1024 * 1024:
+                    await websocket.send_json({"type": "error", "message": "单次录音过长，请分段发言"})
+                    await websocket.send_json({"type": "state", "state": "idle"})
+                    continue
                 if not audio_bytes:
                     continue
                 if active_task and not active_task.done():

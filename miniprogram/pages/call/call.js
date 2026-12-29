@@ -1,6 +1,7 @@
 const { authorizeRecording } = require('../../utils/privacy')
 const { WS_BASE } = require('../../config')
 const api = require('../../utils/api')
+const { quotaState, watchRewardedAd } = require('../../utils/ad')
 const { MiniAudioPlayer } = require('../../utils/audioPlayer')
 
 function formatDuration(sec) {
@@ -28,6 +29,9 @@ Page({
     showHints: false,
     hints: [],
     loadingHints: false,
+    ...quotaState(null),
+    quotaOpen: false,
+    watchingAd: false,
   },
 
   onLoad(options) {
@@ -132,7 +136,11 @@ Page({
       if (typeof msg.data === 'string') {
         let ev = null
         try { ev = JSON.parse(msg.data) } catch (e) { return }
-        if (ev.type === 'state') {
+        if (ev.type === 'quota_exceeded') {
+          if (this.data.phase === 'recording') this.onCancelRecord()
+          this.setData({ ...quotaState(ev.quota), quotaOpen: true, phase: 'idle', errorMsg: '' })
+        } else if (ev.type === 'state') {
+          if (this.data.quotaOpen) return
           if (this.data.phase === 'recording') return
           if (ev.state === 'idle' && this.player.isPlaying) return
           this.setData({ phase: ev.state })
@@ -200,6 +208,7 @@ Page({
     fs.readFile({
       filePath,
       success: (res) => {
+        if (this.data.quotaOpen) return
         if (!this.socketTask || !this.data.connected) {
           this.setData({ errorMsg: '连接已断开，正在重连', phase: 'idle' })
           return
@@ -235,6 +244,7 @@ Page({
   },
 
   _startActualRecord() {
+    if (this.data.quotaOpen) return
     this.recordCancelled = false
     this.setData({ phase: 'recording', errorMsg: '' })
     this.recorder.start({
@@ -323,6 +333,17 @@ Page({
       phase: 'thinking',
     })
     this._sendJson({ type: 'switch_topic' })
+  },
+
+  async onWatchAd() {
+    if (!this.data.quotaOpen || !this.data.canWatchAd || this.data.watchingAd) return
+    this.setData({ watchingAd: true })
+    const result = await watchRewardedAd(this.data.quota.ad_unit_id)
+    if (this.closedManually || this.ended) return
+    this.setData({ watchingAd: false })
+    if (result.code === 'UNAUTHORIZED') return this._loginExpired()
+    if (!result.rewarded) return wx.showToast({ title: result.message, icon: 'none' })
+    this.setData({ ...quotaState(result.quota), quotaOpen: false, phase: 'idle' })
   },
 
   onHangUp() {

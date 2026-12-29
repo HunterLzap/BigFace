@@ -11,7 +11,7 @@ def get_http_client() -> httpx.AsyncClient:
     if _CLIENT is None or _CLIENT.is_closed:
         _CLIENT = httpx.AsyncClient(
             timeout=httpx.Timeout(45.0, connect=10.0),
-            limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=30),
         )
     return _CLIENT
 

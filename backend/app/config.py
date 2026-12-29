@@ -20,6 +20,14 @@ def _env(key: str, default: str = "") -> str:
     return os.getenv(key, default).strip()
 
 
+INT_RANGES = {
+    "llm_max_concurrency": (1, 100),
+    "default_daily_turn_limit": (0, 10000),
+    "ad_reward_turns": (1, 200),
+    "ad_daily_max_views": (0, 50),
+}
+
+
 @dataclass
 class RuntimeConfig:
     # Access protection (empty = open for local dev)
@@ -54,6 +62,15 @@ class RuntimeConfig:
     tts_model: str = "tts-1"
     tts_voice: str = ""
 
+    fallback_llm_base_url: str = ""
+    fallback_llm_api_key: str = ""
+    fallback_llm_model: str = ""
+    llm_max_concurrency: int = 10
+    default_daily_turn_limit: int = 30
+    ad_unit_id: str = ""
+    ad_reward_turns: int = 15
+    ad_daily_max_views: int = 5
+
     # Storage
     db_path: str = str(PROJECT_ROOT / "data" / "bigface.db")
 
@@ -81,7 +98,10 @@ class RuntimeConfig:
             tts_model=_env("TTS_MODEL", "tts-1"),
             tts_voice=_env("TTS_VOICE", ""),
             db_path=_env("DB_PATH", str(PROJECT_ROOT / "data" / "bigface.db")),
-        )
+        ).with_overrides({
+            name: _env(name.upper())
+            for name in (*INT_RANGES, "fallback_llm_base_url", "fallback_llm_api_key", "fallback_llm_model", "ad_unit_id")
+        })
 
     def with_overrides(self, overrides: dict[str, str]) -> "RuntimeConfig":
         data: dict[str, Any] = self.__dict__.copy()
@@ -89,6 +109,10 @@ class RuntimeConfig:
             "wechat_app_id",
             "wechat_app_secret",
             "engine_type",
+            "fallback_llm_base_url",
+            "fallback_llm_api_key",
+            "fallback_llm_model",
+            "ad_unit_id",
             "llm_base_url",
             "llm_api_key",
             "llm_model",
@@ -106,7 +130,13 @@ class RuntimeConfig:
             "tts_voice",
         }
         for k, v in overrides.items():
-            if k in allowed and v is not None:
+            if k in INT_RANGES:
+                low, high = INT_RANGES[k]
+                try:
+                    data[k] = max(low, min(high, int(v)))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            elif k in allowed and v is not None:
                 data[k] = v.strip()
         return RuntimeConfig(**data)
 
@@ -133,6 +163,15 @@ class RuntimeConfig:
             "llm_api_key_masked": mask(self.llm_api_key),
             "llm_has_key": bool(self.llm_api_key),
             "llm_model": self.llm_model,
+            "fallback_llm_api_key_masked": mask(self.fallback_llm_api_key),
+            "fallback_llm_has_key": bool(self.fallback_llm_api_key),
+            "fallback_llm_base_url": self.fallback_llm_base_url,
+            "fallback_llm_model": self.fallback_llm_model,
+            "llm_max_concurrency": self.llm_max_concurrency,
+            "default_daily_turn_limit": self.default_daily_turn_limit,
+            "ad_unit_id": self.ad_unit_id,
+            "ad_reward_turns": self.ad_reward_turns,
+            "ad_daily_max_views": self.ad_daily_max_views,
             "review_llm_base_url": self.review_llm_base_url,
             "review_llm_api_key_masked": mask(self.review_llm_api_key),
             "review_llm_has_key": bool(self.review_llm_api_key),

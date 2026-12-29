@@ -59,6 +59,13 @@ function unauthorized(message) {
   return err
 }
 
+function forbidden(message) {
+  saveAuth('', '')
+  const err = new Error(message || '该账号已被停用')
+  err.code = 'FORBIDDEN'
+  return err
+}
+
 function redirectIfUnauthorized(err) {
   if (!err || err.code !== 'UNAUTHORIZED') return false
   wx.showToast({ title: '登录已失效，请重新登录', icon: 'none' })
@@ -74,13 +81,24 @@ function request(path, method = 'GET', data) {
       data,
       header: buildHeaders(data ? { 'Content-Type': 'application/json' } : {}),
       success(res) {
+        const detail = res.data && res.data.detail
+        const message = typeof detail === 'string' ? detail : detail && detail.message
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(res.data)
         } else if (res.statusCode === 401) {
-          reject(unauthorized(res.data && res.data.detail))
+          reject(unauthorized(message))
+        } else if (res.statusCode === 403) {
+          reject(forbidden(message))
+        } else if (res.statusCode === 429 && detail &&
+          (detail.code === 'QUOTA_EXCEEDED' ||
+            (typeof detail === 'string' && /^今日对话(额度|次数)已用完/.test(detail)))) {
+          const err = new Error(message || '今日对话额度已用完')
+          err.code = 'QUOTA_EXCEEDED'
+          err.quota = detail.quota || null
+          reject(err)
         } else {
-          const detail = (res.data && res.data.detail) || `请求失败 (${res.statusCode})`
-          reject(new Error(detail))
+          const err = new Error(message || '请求失败，请稍后重试')
+          reject(err)
         }
       },
       fail() {
@@ -97,6 +115,7 @@ function downloadAudio(path) {
       header: buildHeaders(),
       success(res) {
         if (res.statusCode === 401) return reject(unauthorized())
+        if (res.statusCode === 403) return reject(forbidden())
         if (res.statusCode === 200 && res.tempFilePath) {
           resolve(res.tempFilePath)
         } else {
@@ -129,6 +148,8 @@ function uploadDrillAudio(questionId, filePath) {
         } catch (e) {}
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(body)
+        } else if (res.statusCode === 403) {
+          reject(forbidden(body.detail))
         } else {
           reject(new Error(body.detail || `评分失败 (${res.statusCode})`))
         }
@@ -154,6 +175,8 @@ module.exports = {
   listVoices: (language) => request(`/api/voices?language=${encodeURIComponent(language)}`),
   createScenario: (payload) => request('/api/scenarios', 'POST', payload),
   createSession: (payload) => request('/api/sessions', 'POST', payload),
+  prepareAdReward: () => request('/api/quota/ad/prepare', 'POST'),
+  claimAdReward: (ticket) => request('/api/quota/ad/claim', 'POST', { ticket }),
   listSessions: () => request('/api/sessions'),
   getSession: (id) => request(`/api/sessions/${id}`),
   getOrCreateReview: (id) => request(`/api/sessions/${id}/review`, 'POST'),

@@ -112,6 +112,31 @@ CREATE TABLE IF NOT EXISTS drill_mistakes (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS daily_user_activity (
+    activity_date TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (activity_date, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS daily_quota_grants (
+    user_id TEXT NOT NULL,
+    grant_date TEXT NOT NULL,
+    ad_views INTEGER NOT NULL DEFAULT 0,
+    bonus_turns INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    PRIMARY KEY (user_id, grant_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quota_grant_date ON daily_quota_grants(grant_date);
+
+CREATE TABLE IF NOT EXISTS ad_claim_tickets (
+    ticket TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    claimed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_ad_ticket_created ON ad_claim_tickets(created_at);
+
 CREATE TABLE IF NOT EXISTS api_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -135,15 +160,30 @@ async def get_db(db_path: str | None = None) -> aiosqlite.Connection:
     target.parent.mkdir(parents=True, exist_ok=True)
     conn = await aiosqlite.connect(str(target))
     conn.row_factory = aiosqlite.Row
-    await conn.execute("PRAGMA foreign_keys = ON;")
+    try:
+        await conn.executescript("""
+            PRAGMA busy_timeout=5000;
+            PRAGMA foreign_keys=ON;
+        """)
+    except BaseException:
+        await conn.close()
+        raise
     return conn
 
 
 async def _safe_add_column(conn: aiosqlite.Connection, table: str, col_def: str) -> None:
     try:
         await conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_def}")
-    except aiosqlite.OperationalError:
-        pass
+    except aiosqlite.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
+
+
+async def _prune_logs(conn: aiosqlite.Connection) -> None:
+    await conn.execute("""
+        DELETE FROM api_logs WHERE created_at < datetime('now','localtime','-14 days')
+        AND id < (SELECT id FROM api_logs ORDER BY id DESC LIMIT 1 OFFSET 9999)
+    """)
 
 
 async def ensure_user_progress(conn: aiosqlite.Connection, user_id: str) -> None:
@@ -160,6 +200,10 @@ async def ensure_user_progress(conn: aiosqlite.Connection, user_id: str) -> None
 async def init_db(db_path: str | None = None) -> None:
     conn = await get_db(db_path)
     try:
+        await conn.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+        """)
         await conn.executescript(SCHEMA_SQL)
         # Safe in-place migration for existing cloud SQLite DBs
         await _safe_add_column(conn, "users", "wechat_openid TEXT")
@@ -172,6 +216,19 @@ async def init_db(db_path: str | None = None) -> None:
         await _safe_add_column(conn, "sessions", "setup_stage TEXT NOT NULL DEFAULT 'active'")
         await _safe_add_column(conn, "sessions", "scenario_prompt TEXT")
         await _safe_add_column(conn, "drill_mistakes", "user_id TEXT NOT NULL DEFAULT 'default'")
+
+        await _safe_add_column(conn, "users", "status TEXT NOT NULL DEFAULT 'active'")
+        await _safe_add_column(conn, "users", "daily_turn_limit INTEGER")
+        await _safe_add_column(conn, "users", "last_active_at TEXT")
+        await conn.executescript("""
+            CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at DESC, id);
+            CREATE INDEX IF NOT EXISTS idx_turns_user_created ON turns(created_at) WHERE role = 'user';
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, started_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_drill_mistakes_user ON drill_mistakes(user_id);
+            CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_api_logs_kind_created ON api_logs(kind, created_at DESC);
+        """)
+        await _prune_logs(conn)
 
         for lang_code in LANGUAGES:
             await conn.execute(
@@ -234,7 +291,7 @@ async def record_api_log(
     try:
         conn = await get_db(db_path)
         try:
-            await conn.execute(
+            cursor = await conn.execute(
                 """
                 INSERT INTO api_logs
                     (kind, model, status, latency_ms, prompt_tokens, cached_tokens, completion_tokens, finish_reason, detail)
@@ -252,6 +309,8 @@ async def record_api_log(
                     detail[:200],
                 ),
             )
+            if cursor.lastrowid % 200 == 0:
+                await _prune_logs(conn)
             await conn.commit()
         finally:
             await conn.close()

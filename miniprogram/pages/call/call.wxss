@@ -1,3 +1,5 @@
+@import "../drawer.wxss";
+
 .call-wrap {
   min-height: 100vh;
   display: flex;

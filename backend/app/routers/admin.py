@@ -3,11 +3,12 @@ from __future__ import annotations
 import time
 import uuid
 from pathlib import Path
+from typing import Literal
 
 import edge_tts
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..auth import check_admin_secret, hash_password, is_admin_auth_enabled, require_admin
 from ..config import BASE_CONFIG
@@ -17,7 +18,7 @@ from ..providers.llm_openai import OpenAICompatibleLLM
 from ..providers.tts_edge import EdgeTTSProvider
 from ..providers.tts_mimo import MiMoTTSProvider
 from ..providers.tts_openai import OpenAICompatibleTTS
-from ..services.stats import get_token_usage_stats
+from ..services.stats import admin_dashboard, admin_users, get_token_usage_stats
 
 router = APIRouter(tags=["admin"])
 
@@ -32,6 +33,14 @@ class UpdateAdminSettingsPayload(BaseModel):
     llm_base_url: str | None = None
     llm_api_key: str | None = None
     llm_model: str | None = None
+    fallback_llm_base_url: str | None = None
+    fallback_llm_api_key: str | None = None
+    fallback_llm_model: str | None = None
+    llm_max_concurrency: int | None = None
+    default_daily_turn_limit: int | None = None
+    ad_unit_id: str | None = None
+    ad_reward_turns: int | None = None
+    ad_daily_max_views: int | None = None
     asr_base_url: str | None = None
     asr_api_key: str | None = None
     asr_model: str | None = None
@@ -43,6 +52,7 @@ class UpdateAdminSettingsPayload(BaseModel):
 
 
 class TestLLMPayload(BaseModel):
+    target: Literal["primary", "fallback"] = "primary"
     base_url: str = ""
     api_key: str = ""
     model: str = ""
@@ -106,6 +116,7 @@ async def _get_admin_overview() -> dict:
     usage = await get_token_usage_stats()
     conn = await get_db()
     try:
+        await conn.execute("BEGIN")
         scur = await conn.execute("SELECT COUNT(*) AS cnt FROM sessions")
         sessions_count = int((await scur.fetchone())["cnt"])
         tcur = await conn.execute("SELECT COUNT(*) AS cnt FROM turns WHERE role = 'user'")
@@ -124,10 +135,12 @@ async def _get_admin_overview() -> dict:
             """
         )
         users = [dict(r) for r in await ucur.fetchall()]
+        dashboard = await admin_dashboard(conn)
     finally:
         await conn.close()
 
     return {
+        "dashboard": dashboard,
         "config": cfg.masked_dict(),
         "usage": {
             **usage,
@@ -182,12 +195,12 @@ async def get_admin_logs(kind: str = "", limit: int = 100) -> dict:
 @router.put("/api/admin/settings", dependencies=[Depends(require_admin)])
 async def update_admin_settings(payload: UpdateAdminSettingsPayload) -> dict:
     updates = payload.model_dump(exclude_none=True)
-    key_fields = {"wechat_app_secret", "llm_api_key", "asr_api_key", "tts_api_key"}
+    key_fields = {"fallback_llm_api_key", "wechat_app_secret", "llm_api_key", "asr_api_key", "tts_api_key"}
 
     conn = await get_db()
     try:
         for k, v in updates.items():
-            val = v.strip()
+            val = str(v).strip()
             if k in key_fields and val == "":
                 continue
             await conn.execute(
@@ -208,9 +221,16 @@ async def update_admin_settings(payload: UpdateAdminSettingsPayload) -> dict:
 @router.post("/api/admin/test/llm", dependencies=[Depends(require_admin)])
 async def test_llm(payload: TestLLMPayload) -> dict:
     cfg = await load_runtime_config()
-    base_url = payload.base_url.strip() or cfg.llm_base_url
-    api_key = payload.api_key.strip() or cfg.llm_api_key
-    model = payload.model.strip() or cfg.llm_model
+    if payload.target == "fallback":
+        base_url = payload.base_url.strip() or cfg.fallback_llm_base_url.strip()
+        api_key = payload.api_key.strip() or cfg.fallback_llm_api_key.strip()
+        model = payload.model.strip() or cfg.fallback_llm_model.strip()
+        if not base_url or not api_key or not model:
+            raise HTTPException(status_code=400, detail="请填写备用模型的接口地址、模型与 API Key")
+    else:
+        base_url = payload.base_url.strip() or cfg.llm_base_url
+        api_key = payload.api_key.strip() or cfg.llm_api_key
+        model = payload.model.strip() or cfg.llm_model
 
     if not base_url or not api_key or not model:
         raise HTTPException(status_code=400, detail="请填写接口地址、模型与 API Key")
@@ -487,9 +507,50 @@ async def delete_user_account(user_id: str) -> dict:
         await conn.execute("DELETE FROM drill_mistakes WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM user_progress WHERE user_id = ?", (user_id,))
+        await conn.execute("DELETE FROM ad_claim_tickets WHERE user_id = ?", (user_id,))
+        await conn.execute("DELETE FROM daily_quota_grants WHERE user_id = ?", (user_id,))
+        await conn.execute("DELETE FROM daily_user_activity WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         await conn.commit()
     finally:
         await conn.close()
 
     return await _get_admin_overview()
+
+
+class UpdateUserPayload(BaseModel):
+    status: Literal["active", "disabled"] | None = None
+    daily_turn_limit: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+    reset_daily_limit: bool = False
+
+
+@router.get("/api/admin/users", dependencies=[Depends(require_admin)])
+async def list_admin_users(q: str = "", auth_type: str = "", status: str = "",
+                           page: int = 1, page_size: int = 20) -> dict:
+    cfg = await load_runtime_config()
+    conn = await get_db()
+    try:
+        await conn.execute("BEGIN")
+        return await admin_users(conn, cfg.default_daily_turn_limit, q, auth_type, status,
+                                 max(1, page), max(1, min(100, page_size)))
+    finally:
+        await conn.close()
+
+
+@router.patch("/api/admin/users/{user_id}", dependencies=[Depends(require_admin)])
+async def update_user(user_id: str, payload: UpdateUserPayload) -> dict:
+    cfg = await load_runtime_config()
+    conn = await get_db()
+    try:
+        cur = await conn.execute("""
+            UPDATE users SET status = COALESCE(?, status),
+                daily_turn_limit = CASE WHEN ? THEN NULL ELSE COALESCE(?, daily_turn_limit) END
+            WHERE id = ?
+        """, (payload.status, payload.reset_daily_limit, payload.daily_turn_limit, user_id))
+        if not cur.rowcount:
+            raise HTTPException(404, "用户不存在")
+        result = await admin_users(conn, cfg.default_daily_turn_limit, user_id=user_id)
+        await conn.commit()
+        return {"ok": True, "user": result["items"][0]}
+    finally:
+        await conn.close()
