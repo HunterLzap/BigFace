@@ -17,7 +17,7 @@ from app.engines.cascaded import (
 )
 from app.levels import LANGUAGES, build_system_prompt
 from app.providers.base import ASRProvider, LLMChunk, LLMProvider, TTSProvider, TokenUsage
-from app.routers import auth, call_ws, home, sessions
+from app.routers import admin, auth, call_ws, home, sessions
 from app.services import hint
 from app.services.drill import get_drills_for_language, score_drill_answer
 from app.services.review import generate_or_get_review
@@ -276,6 +276,60 @@ def test_ten_languages_and_zero_token_drill_scoring():
     empty = score_drill_answer("en-1", "   ")
     assert empty["score"] == 0
     assert empty["passed"] is False
+
+
+async def test_admin_user_sources_and_deletion(tmp_path, monkeypatch):
+    monkeypatch.setattr(BASE_CONFIG, "db_path", str(tmp_path / "admin.db"))
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "test-admin")
+    await init_db()
+    app = FastAPI()
+    app.include_router(admin.router)
+    conn = await get_db()
+    try:
+        await conn.executescript("""
+            INSERT INTO users (id, username, password_hash, wechat_openid, created_at) VALUES
+                ('web', 'Alice', 'hash', NULL, '2026-01-01'),
+                ('wx', 'Bob', '!wechat', 'private-wx-id', '2026-01-02');
+            INSERT INTO scenarios (id, title, language, system_prompt, is_preset, user_id)
+                VALUES ('shared', 'Shared', 'en', 'Hello', 1, 'wx');
+            INSERT INTO scenarios (id, title, language, system_prompt, user_id)
+                SELECT id, username, 'en', 'Hello', id FROM users;
+            INSERT INTO sessions (id, scenario_id, scenario_title, language, level, user_id)
+                SELECT id, id, username, 'en', 1, id FROM users;
+            INSERT INTO turns (session_id, turn_index, role, transcript)
+                SELECT id, 1, 'user', 'Hi' FROM sessions;
+            INSERT INTO turns (session_id, turn_index, role, transcript)
+                VALUES ('wx', 2, 'assistant', 'Hello'), ('wx', 3, 'user', 'Bye');
+            INSERT INTO drill_mistakes (user_id, question_id, language, level, original, better, reason_zh)
+                SELECT id, 'q', 'en', 1, 'a', 'b', 'c' FROM users;
+            INSERT INTO user_sessions (token, user_id) SELECT id, id FROM users;
+            INSERT INTO user_progress (user_id, language) SELECT id, 'en' FROM users;
+        """)
+        headers = {"X-Admin-Password": "test-admin"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+            response = await client.get("/api/admin/settings")
+            assert response.status_code == 200
+            before = response.json()
+            assert [(u["id"], u["auth_type"]) for u in before["users"]] == [("wx", "wechat"), ("web", "password")]
+            assert "wechat_openid" not in response.text and "private-wx-id" not in response.text
+            assert (before["usage"]["sessions_count"], before["usage"]["user_turns_count"]) == (2, 3)
+
+            response = await client.delete("/api/admin/users/wx")
+            assert response.status_code == 200
+            after = response.json()
+            assert after["users"] == [before["users"][1]]
+            assert (after["usage"]["sessions_count"], after["usage"]["user_turns_count"]) == (1, 1)
+
+        for table, column in [
+            ("users", "id"), ("sessions", "user_id"), ("turns", "session_id"),
+            ("drill_mistakes", "user_id"), ("user_sessions", "user_id"), ("user_progress", "user_id"),
+        ]:
+            rows = await conn.execute_fetchall(f"SELECT {column} FROM {table} WHERE {column} IN ('wx', 'web')")
+            assert [row[0] for row in rows] == ["web"], table
+        rows = await conn.execute_fetchall("SELECT id, is_preset FROM scenarios WHERE user_id IN ('wx', 'web')")
+        assert {tuple(row) for row in rows} == {("shared", 1), ("web", 0)}
+    finally:
+        await conn.close()
 
 
 @pytest.fixture

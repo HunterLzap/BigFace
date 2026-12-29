@@ -117,9 +117,10 @@ async def _get_admin_overview() -> dict:
         ucur = await conn.execute(
             """
             SELECT u.id, u.username, u.created_at,
+                   CASE WHEN u.wechat_openid IS NOT NULL THEN 'wechat' ELSE 'password' END AS auth_type,
                    (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions_count
             FROM users u
-            ORDER BY u.created_at ASC
+            ORDER BY u.created_at DESC
             """
         )
         users = [dict(r) for r in await ucur.fetchall()]
@@ -481,6 +482,9 @@ async def create_user_account(payload: CreateUserPayload) -> dict:
 async def delete_user_account(user_id: str) -> dict:
     conn = await get_db()
     try:
+        await conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        await conn.execute("DELETE FROM scenarios WHERE user_id = ? AND is_preset = 0", (user_id,))
+        await conn.execute("DELETE FROM drill_mistakes WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM user_progress WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM users WHERE id = ?", (user_id,))

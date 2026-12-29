@@ -61,6 +61,7 @@ interface DetectedVoice {
 interface AdminUser {
   id: string
   username: string
+  auth_type?: 'wechat' | 'password'
   created_at: string
   sessions_count: number
 }
@@ -142,6 +143,7 @@ export function AdminPage() {
   const [voiceName, setVoiceName] = useState('')
   const [uploadingVoice, setUploadingVoice] = useState(false)
   // User creation
+  const [showCreateUser, setShowCreateUser] = useState(false)
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [creatingUser, setCreatingUser] = useState(false)
@@ -456,8 +458,9 @@ export function AdminPage() {
     }
   }
 
-  const handleDeleteUser = async (id: string) => {
-    const res = await fetch(adminApiUrl(`/api/admin/users/${id}`), {
+  const handleDeleteUser = async (u: AdminUser) => {
+    if (!window.confirm(`确定删除「${u.username}」及其全部练习记录吗？`)) return
+    const res = await fetch(adminApiUrl(`/api/admin/users/${u.id}`), {
       method: 'DELETE',
       credentials: 'same-origin',
     })
@@ -1227,56 +1230,87 @@ export function AdminPage() {
               </div>
 
               <div className="rounded-3xl bg-white p-6 space-y-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input
-                    value={newUsername}
-                    onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder="用户名"
-                    className={inputClass}
-                  />
-                  <input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="密码（至少 4 位）"
-                    className={inputClass}
-                  />
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-base font-extrabold text-[#1F2937]">用户列表</h3>
                   <button
                     type="button"
-                    disabled={creatingUser || !newUsername.trim() || newPassword.length < 4}
-                    onClick={handleCreateUser}
-                    className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#58CC02] px-5 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-50"
+                    aria-expanded={showCreateUser}
+                    aria-controls="create-web-user"
+                    onClick={() => setShowCreateUser(!showCreateUser)}
+                    className="rounded-xl bg-[#FAFAF8] px-3 py-2 text-sm font-bold text-[#4B5563] hover:bg-[#58CC02]/10"
                   >
-                    <UserPlus className="h-4 w-4" />
-                    创建账号
+                    {showCreateUser ? '收起' : '+ 新增网页账号'}
                   </button>
                 </div>
+                <div
+                  id="create-web-user"
+                  inert={!showCreateUser}
+                  className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${
+                    showCreateUser ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div className="space-y-3 px-1 pb-2 pt-1">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <input
+                          value={newUsername}
+                          onChange={(e) => setNewUsername(e.target.value)}
+                          placeholder="用户名"
+                          className={inputClass}
+                        />
+                        <input
+                          type="password"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="密码至少 4 位"
+                          className={inputClass}
+                        />
+                        <button
+                          type="button"
+                          disabled={creatingUser || !newUsername.trim() || newPassword.length < 4}
+                          onClick={handleCreateUser}
+                          className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#58CC02] px-5 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#46A302] active:translate-y-0.5 disabled:opacity-50"
+                        >
+                          <UserPlus className="h-4 w-4" />
+                          创建账号
+                        </button>
+                      </div>
 
-                {testResult && (
-                  <div
-                    className={`rounded-2xl px-4 py-3 text-xs font-semibold ${
-                      testResult.ok ? 'bg-[#58CC02]/12 text-[#3F9700]' : 'bg-red-50 text-red-600'
-                    }`}
-                  >
-                    {testResult.text}
+                      {testResult && (
+                        <div
+                          className={`rounded-2xl px-4 py-3 text-xs font-semibold ${
+                            testResult.ok ? 'bg-[#58CC02]/12 text-[#3F9700]' : 'bg-red-50 text-red-600'
+                          }`}
+                        >
+                          {testResult.text}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
+                </div>
 
-                <div className="divide-y divide-[#F3F4F6] pt-2">
+                <div className="divide-y divide-[#F3F4F6]">
                   {!data || data.users.length === 0 ? (
                     <div className="py-10 text-center text-sm text-[#9CA3AF]">暂无账号</div>
                   ) : (
                     data.users.map((u) => (
-                      <div key={u.id} className="flex items-center justify-between py-3.5">
-                        <div>
-                          <div className="text-sm font-bold text-[#1F2937]">{u.username}</div>
-                          <div className="text-xs text-[#9CA3AF]">通话 {u.sessions_count} 次</div>
+                      <div key={u.id} className="flex items-center justify-between gap-3 py-3.5">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="break-all text-sm font-bold text-[#1F2937]">{u.username}</span>
+                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${
+                              u.auth_type === 'wechat' ? 'bg-[#58CC02]/10 text-[#357D00]' : 'bg-[#F3F4F6] text-[#6B7280]'
+                            }`}>
+                              {u.auth_type === 'wechat' ? '微信' : '账密'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#6B7280]">通话 {u.sessions_count} 次 · {u.created_at.slice(0, 10)}</div>
                         </div>
                         <button
                           type="button"
-                          aria-label="删除用户"
-                          onClick={() => handleDeleteUser(u.id)}
-                          className="flex h-8 w-8 items-center justify-center rounded-xl text-[#9CA3AF] hover:bg-red-50 hover:text-red-500"
+                          aria-label={`删除用户${u.username}`}
+                          onClick={() => handleDeleteUser(u)}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[#9CA3AF] hover:bg-red-50 hover:text-red-500"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
