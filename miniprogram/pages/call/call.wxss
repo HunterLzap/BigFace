@@ -117,8 +117,13 @@
 }
 .hint-line {
   margin-top: 36rpx;
-  height: 36rpx;
+  min-height: 36rpx;
+  max-width: 600rpx;
+  text-align: center;
 }
+.transcript { display: block; font-size: 26rpx; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.change-hints { padding: 16rpx; color: #3F9700; font-size: 26rpx; text-align: center; }
+.controls .start-btn { width: 100%; }
 .hint-muted {
   font-size: 24rpx;
   color: #9CA3AF;

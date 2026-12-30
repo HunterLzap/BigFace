@@ -12,6 +12,9 @@ from .base import TTSProvider
 class EdgeTTSProvider(TTSProvider):
     """Free, zero-key neural TTS with multilingual voices and L1-L6 speed control."""
 
+    def __init__(self, *, log_requests: bool = True):
+        self.log_requests = log_requests
+
     async def synthesize(
         self,
         text: str,
@@ -42,11 +45,12 @@ class EdgeTTSProvider(TTSProvider):
             if chunk["type"] == "audio":
                 chunks.append(chunk["data"])
         audio = b"".join(chunks)
-        await record_api_log(
-            kind="tts",
-            model=f"edge/{voice}",
-            status="ok" if audio else "error",
-            latency_ms=int((time.perf_counter() - t0) * 1000),
-            detail=text[:60],
-        )
+        if self.log_requests:
+            await record_api_log(
+                kind="tts",
+                model=f"edge/{voice}",
+                status="ok" if audio else "error",
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+                detail=text[:60],
+            )
         return audio

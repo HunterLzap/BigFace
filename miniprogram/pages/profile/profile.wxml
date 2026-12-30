@@ -52,8 +52,8 @@
 
     <view class="stats-grid">
       <view class="stat-item">
-        <text class="stat-num">{{stats.streak_days}}</text>
-        <text class="stat-label">连续打卡</text>
+        <text class="stat-num">{{stats.streak_days}} 天</text>
+        <text class="stat-label">连续练习</text>
       </view>
       <view class="stat-item">
         <text class="stat-num">{{stats.today_sentences}}</text>
@@ -80,6 +80,10 @@
 
   <!-- 3. Practice Preferences Card -->
   <view class="card prefs-card">
+    <view class="pref-block pref-row" bindtap="openPhrases">
+      <text class="pref-label">我的表达本</text>
+      <view class="pref-val"><text wx:if="{{authenticated}}">{{savedCount}} 句</text> ›</view>
+    </view>
     <view class="pref-block">
       <text class="pref-label">语伴音色</text>
       <picker

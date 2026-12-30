@@ -73,7 +73,8 @@ export function AdminOverview({
 }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0])
   const today = dashboard?.overview
-  const health = dashboard?.upstream_today
+  const health = dashboard?.upstream_today ?? dashboard?.upstream
+  const speech = dashboard?.upstream ?? health
   const status = dashboard?.system_status
   const languages = dashboard?.languages ?? []
   const totals = {
@@ -183,11 +184,16 @@ export function AdminOverview({
         {tab === tabs[1] && health && (
           <Metrics
             values={{
-              今日请求数: health.llm_total,
-              成功率: health.llm_total ? health.llm_success_rate + '%' : '—',
+              今日模型请求数: health.llm_total,
+              模型成功率: health.llm_total ? health.llm_success_rate + '%' : '—',
               限流次数: health.llm_rate_limited,
               备用触发次数: health.llm_fallback,
               平均耗时: health.llm_total ? health.llm_avg_latency_ms + ' ms' : '—',
+              语音合成请求数: speech?.tts_total,
+              语音合成成功率: speech?.tts_total !== 0 && speech?.tts_success_rate != null
+                ? speech.tts_success_rate + '%'
+                : '—',
+              语音回退次数: speech?.tts_fallback,
             }}
           />
         )}

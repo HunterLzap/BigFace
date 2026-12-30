@@ -6,8 +6,8 @@
       <text class="lv-pill">L{{level}}</text>
     </view>
     <view class="head-right">
-      <view wx:if="{{!isExam}}" class="mini-btn" bindtap="onSwitchTopic">换话题</view>
-      <text class="timer">{{connected ? durationText : '重连中'}}</text>
+      <view wx:if="{{!isExam && !budgetBlocked}}" class="mini-btn" bindtap="onSwitchTopic">换话题</view>
+      <text class="timer">{{connected || budgetBlocked ? durationText : '重连中'}}</text>
     </view>
   </view>
 
@@ -25,8 +25,9 @@
     </view>
 
     <view class="hint-line">
-      <text wx:if="{{replayHint}}" class="hint-muted">{{replayHint}}</text>
-      <text wx:elif="{{errorMsg}}" class="hint-err">{{errorMsg}}</text>
+      <text wx:if="{{errorMsg}}" class="hint-err">{{errorMsg}}</text>
+      <text wx:elif="{{userTranscript}}" class="transcript">{{userTranscript}}</text>
+      <text wx:elif="{{replayHint}}" class="hint-muted">{{replayHint}}</text>
     </view>
 
     <!-- Single-sentence caption (tap for Chinese translation) -->
@@ -43,13 +44,17 @@
         <text class="hint-en">{{item.text}}</text>
         <text wx:if="{{item.zh}}" class="hint-zh">{{item.zh}}</text>
       </view>
+      <view wx:if="{{showingLines && !loadingHints}}" class="change-hints" bindtap="changeHints">换 AI 建议</view>
     </view>
   </view>
 
   <!-- Bottom controls -->
   <view class="controls">
+    <view wx:if="{{budgetBlocked}}" class="btn-primary start-btn" bindtap="onHangUp">挂断并查看复盘</view>
+    <block wx:else>
     <view wx:if="{{phase === 'recording'}}" class="side-btn side-cancel" bindtap="onCancelRecord">取消</view>
     <view wx:else class="left-group">
+      <view wx:if="{{lastSentence && phase !== 'thinking'}}" class="side-btn" bindtap="onSlowReplay">0.8x</view>
       <view
         class="side-btn {{showSubtitle ? 'side-active-dark' : ''}} {{isExam || !lastSentence ? 'side-disabled' : ''}}"
         bindtap="toggleSubtitle"
@@ -69,6 +74,7 @@
     </view>
 
     <view class="side-btn hangup-btn" bindtap="onHangUp">挂断</view>
+    </block>
   </view>
 
   <view wx:if="{{quotaOpen}}" class="mask">

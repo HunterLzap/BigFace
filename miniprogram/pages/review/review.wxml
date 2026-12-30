@@ -37,6 +37,9 @@
                 <text class="corr-pron-tag">读法</text>
                 <text class="corr-pron-txt">{{item.correction.pronunciation_tip}}</text>
               </view>
+              <view wx:if="{{item.correction.better}}" class="save-phrase" data-index="{{index}}" catchtap="savePhrase">
+                {{item.saved ? '已收藏' : '收藏表达'}}
+              </view>
             </view>
           </view>
         </view>
@@ -72,5 +75,6 @@
     </view>
 
     <view class="btn-primary again-btn" hover-class="btn-primary-hover" bindtap="goHome">返回首页</view>
+    <button class="share-btn" open-type="share">分享战绩</button>
   </view>
 </view>

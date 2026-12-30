@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import OrderedDict
 from typing import AsyncIterator
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app import auth as admin_auth
 from app.config import BASE_CONFIG, RuntimeConfig
 from app.db import get_db, init_db, record_api_log
 from app.engines.cascaded import (
@@ -577,10 +579,13 @@ async def test_call_bank_reselection_and_opening(tmp_path, monkeypatch):
             assert llm.complete_calls == 0
             detail = client.get(f"/api/sessions/{sid}").json()
             assert detail["session"]["scenario_title"] == title
+            bank_id = detail["session"]["topic_id"]
+            assert bank_id and client.get(f"/api/sessions/{sid}/stuck-lines").json()["topic_id"] == bank_id
             assert detail["turns"][-1]["transcript"] == expected
 
             ws.send_json({"type": "switch_topic"})
             receive_turn(ws)
+            assert client.get(f"/api/sessions/{sid}/stuck-lines").json() == {"topic_id": "", "stuck_lines": []}
             llm.complete_reply = json.dumps({"topic_title": "量子纠缠", "confirm_zh": "聊量子纠缠吗？"})
             ws.send_json({"type": "text_commit", "text": "我想聊量子纠缠"})
             assert receive_turn(ws) == "聊量子纠缠吗？"
@@ -713,7 +718,8 @@ async def test_upstream_fallback_metrics_and_no_replay(wechat_client, monkeypatc
     assert calls == [cfg.llm_model, "backup"] * 2
     monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
     data = (await wechat_client.get("/api/admin/settings")).json()["dashboard"]["upstream_today"]
-    assert data == {"llm_total": 4, "llm_ok": 2, "llm_error": 2, "llm_fallback": 2,
+    assert data == {"tts_total": 0, "tts_fallback": 0, "tts_success_rate": None,
+                    "llm_total": 4, "llm_ok": 2, "llm_error": 2, "llm_fallback": 2,
                     "llm_rate_limited": 1, "llm_success_rate": 50, "llm_avg_latency_ms": data["llm_avg_latency_ms"]}
 
     class Broken(FakeLLM):
@@ -1237,3 +1243,289 @@ async def test_spa_lfi_avatar_idor_ws_profile_and_unlimited_ad(monkeypatch, tmp_
             ws.send_json({"type": "interrupt"})
             ev = ws.receive_json()
             assert ev == {"type": "state", "state": "idle"}
+
+
+async def test_admin_session_and_ip_window(wechat_client, monkeypatch):
+    client = wechat_client
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "secret")
+    url = "/api/admin/auth/verify"
+    headers = {"X-Forwarded-For": "192.0.2.31, 127.0.0.1"}
+    for expected in [401] * 5 + [429]:
+        result = await client.post(url, headers=headers, json={"password": "bad"})
+        assert result.status_code == expected
+    assert result.json()["detail"] == "尝试次数过多，请 10 分钟后再试"
+    assert (await client.post(url, headers=headers, json={"password": "secret"})).status_code == 429
+    response = await client.post(url, json={"password": "secret"})
+    assert response.status_code == 200
+    conn = await get_db()
+    try:
+        await conn.execute("UPDATE admin_sessions SET expires_at = datetime('now','-1 second')")
+        await conn.commit()
+        assert (await client.get("/api/admin/users")).status_code == 401
+    finally:
+        await conn.close()
+    ip = "192.0.2.31"
+    admin_auth._admin_failures[ip] = [stamp - 601 for stamp in admin_auth._admin_failures[ip]]
+    response = await client.post(url, headers=headers, json={"password": "secret"})
+    assert ip not in admin_auth._admin_failures
+    token = response.cookies["bigface_admin"]
+    assert token != "secret" and len(token) >= 40 and "HttpOnly" in response.headers["set-cookie"]
+    assert (await client.get("/api/admin/users")).status_code == 200
+    await client.post("/api/admin/auth/logout")
+    for invalid in [token, "secret"]:
+        client.cookies.set("bigface_admin", invalid)
+        assert (await client.get("/api/admin/users")).status_code == 401
+        assert not (await client.get("/api/admin/auth/status")).json()["authenticated"]
+    assert (await client.get("/api/admin/users?admin_key=secret")).status_code == 401
+
+
+async def test_admin_shared_header_limit_and_secure_cookie(wechat_client, monkeypatch):
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "secret")
+    monkeypatch.setattr(admin_auth, "_admin_failures", OrderedDict())
+    app = FastAPI()
+    app.include_router(admin.router)
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.9", 1234))
+    verify = "/api/admin/auth/verify"
+    status = "/api/admin/auth/status"
+    users = "/api/admin/users"
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        login = await client.post(verify, headers={"X-Forwarded-Proto": "https"}, json={"password": "secret"})
+        assert "Secure" in login.headers["set-cookie"]
+        for i in range(5):
+            headers = {"X-Admin-Password": "bad", "X-Forwarded-For": f"192.0.2.{i}",
+                       "X-Real-IP": f"192.0.2.{i}"}
+            assert (await client.get(users, headers=headers)).status_code == 401
+        for path in (users, status):
+            blocked = await client.get(path, headers={"X-Admin-Password": "secret"})
+            assert blocked.status_code == 429
+            assert blocked.json() == {"detail": "尝试次数过多，请 10 分钟后再试"}
+        assert (await client.post(verify, json={"password": "secret"})).status_code == 429
+        assert (await client.get(users)).status_code == 401
+        assert not (await client.get(status)).json()["authenticated"]
+        assert (await client.get("https://test/api/admin/users")).status_code == 200
+
+
+async def test_admin_proxy_ip_and_capacity(wechat_client, monkeypatch):
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "secret")
+    monkeypatch.setattr(admin_auth, "_MAX_ADMIN_IPS", 2)
+    failures = OrderedDict()
+    monkeypatch.setattr(admin_auth, "_admin_failures", failures)
+    headers = {"X-Admin-Password": "bad", "X-Forwarded-For": "192.0.2.1, 192.0.2.2, ::1"}
+    path = "/api/admin/auth/status"
+    assert (await wechat_client.get(path, headers=headers)).status_code == 401
+    for ip in ("192.0.2.3", "192.0.2.4"):
+        headers["X-Real-IP"] = ip
+        assert (await wechat_client.get(path, headers=headers)).status_code == 401
+        if ip == "192.0.2.3":
+            assert list(failures) == ["192.0.2.2", ip]
+    assert list(failures) == ["192.0.2.3", "192.0.2.4"]
+    headers["X-Admin-Password"] = "secret"
+    assert (await wechat_client.get(path, headers=headers)).json()["authenticated"]
+    assert list(failures) == ["192.0.2.3"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "mimo"])
+async def test_tts_fallback_logged(wechat_client, monkeypatch, provider):
+    from app.providers import build_tts_provider
+
+    tts = build_tts_provider(RuntimeConfig(tts_provider=provider))
+
+    async def failed(*args):
+        if provider == "openai":
+            raise RuntimeError("offline")
+        return b""
+
+    original_edge = tts.fallback.synthesize
+
+    async def edge(text, language, level, voice_override):
+        assert voice_override is None
+        return await original_edge(text, language, level, voice_override)
+
+    async def stream(self):
+        yield {"type": "audio", "data": b"AUDIO:Hello"}
+
+    monkeypatch.setattr("app.providers.tts_edge.edge_tts.Communicate.stream", stream)
+
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
+    monkeypatch.setattr(tts.primary, "synthesize", failed)
+    monkeypatch.setattr(tts.fallback, "synthesize", edge)
+    assert await tts.synthesize("Hello", "en", 1, voice_override="en-custom-remote") == b"AUDIO:Hello"
+    conn = await get_db()
+    try:
+        rows = await conn.execute_fetchall("SELECT service,provider,status,error_message FROM upstream_call_logs")
+        assert len(rows) == 1 and tuple(rows[0])[:3] == ("tts", provider, "fallback")
+        assert rows[0]["error_message"]
+    finally:
+        await conn.close()
+
+    data = (await wechat_client.get("/api/admin/settings")).json()["dashboard"]["upstream_today"]
+    assert (data["tts_total"], data["tts_success_rate"], data["tts_fallback"]) == (1, 100, 1)
+    monkeypatch.setattr(tts.fallback, "synthesize", failed)
+    with pytest.raises(RuntimeError):
+        await tts.synthesize("Hello", "en", 1)
+    monkeypatch.setattr(tts.primary, "synthesize", FakeTTS().synthesize)
+    assert await tts.synthesize("Hello", "en", 1) == b"AUDIO:Hello"
+    data = (await wechat_client.get("/api/admin/settings")).json()["dashboard"]["upstream_today"]
+    assert (data["tts_total"], data["tts_success_rate"], data["tts_fallback"]) == (3, 66.7, 1)
+
+
+async def test_global_budget_local_early_morning(wechat_client):
+    conn = await get_db()
+    try:
+        await conn.execute("""
+            INSERT INTO api_logs(kind, model, status, prompt_tokens, completion_tokens, created_at) VALUES
+            ('llm', 'test', 'ok', 7, 9, date('now','localtime') || ' 02:30:00'),
+            ('llm', 'test', 'ok', 2, 3, date('now','localtime','-1 day') || ' 23:59:59'),
+            ('llm', 'test', 'ok', 4, 5, date('now','localtime','+1 day') || ' 00:00:00')
+        """)
+        await conn.commit()
+    finally:
+        await conn.close()
+    assert await quota.get_global_token_usage_today() == 16
+
+
+async def test_phrase_offset(wechat_client):
+    await wechat_client.post("/api/auth/wechat", json={"code": "one"})
+    for i in range(5):
+        response = await wechat_client.post("/api/phrases", json={"language": "en", "better_expression": f"Hi {i}"})
+        assert response.status_code == 200
+    page = (await wechat_client.get("/api/phrases?limit=2&offset=2")).json()
+    assert page["total"] == 5
+    assert [item["better_expression"] for item in page["items"]] == ["Hi 2", "Hi 1"]
+
+
+async def test_featured_opening_transcript_and_global_budget(wechat_client, monkeypatch):
+    from app.services.topic_bank import get_topic_by_id, extract_stuck_lines
+
+    client = wechat_client
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "secret")
+    topics = (await client.get("/api/topics/featured")).json()["topics"]
+    assert len(topics) == 6 and all(t["who"] and t["goal"] and t["where"] for t in topics)
+    assert (await client.get("/api/topics/featured?level=6")).json()["topics"] == []
+    assert (await client.get("/api/topics/featured?limit=13")).status_code == 422
+    assert extract_stuck_lines({"stuck_lines": [" ", {"text": " Hi ", "zh": "你好"}]}) == [
+        {"text": "Hi", "zh": "你好"}
+    ]
+    account = (await client.post("/api/auth/wechat", json={"code": "one"})).json()
+    user = {"X-User-Token": account["token"]}
+    assert (await client.post("/api/sessions", json={"topic_id": "unknown"})).status_code == 404
+    topic = get_topic_by_id(topics[0]["id"])
+    session = (await client.post("/api/sessions", json={"topic_id": topic["id"], "level": 6, "language": "fr"})).json()
+    assert (session["language"], session["level"], session["setup_stage"]) == ("en", 1, "active")
+    sid = session["session_id"]
+    path = f"/api/sessions/{sid}/stuck-lines"
+    await client.post("/api/auth/wechat", json={"code": "other"})
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get(path, headers=user)).json() == {
+        "topic_id": topic["id"], "stuck_lines": extract_stuck_lines(topic),
+    }
+    app = FastAPI()
+    app.include_router(call_ws.router)
+    llm = FakeLLM(["Nice!"])
+    engine = CascadedEngine(asr=FakeASR(), llm=llm, tts=FakeTTS())
+    monkeypatch.setattr(call_ws, "build_voice_engine", lambda cfg: engine)
+
+    def events(ws):
+        result = []
+        while True:
+            msg = ws.receive()
+            if "bytes" in msg:
+                result.append({"type": "audio", "data": msg["bytes"]})
+                continue
+            event = json.loads(msg["text"])
+            result.append(event)
+            if event.get("state") == "idle":
+                return result
+
+    with TestClient(app) as tc, tc.websocket_connect(f"/ws/call/{sid}", headers=user) as ws:
+        opening = events(ws)
+        first = topic["sample_dialogue"][0]["text"]
+        assert opening[0]["text"] == first and opening[2]["data"] == ("AUDIO:" + first).encode()
+        assert llm.complete_calls == 0 and await quota.get_global_token_usage_today() == 0
+        ws.send_bytes(b"speech")
+        turn = events(ws)
+        kinds = [e["type"] for e in turn]
+        assert kinds.index("user_transcript") < kinds.index("assistant_turn_start")
+        assert turn[kinds.index("user_transcript")]["text"] == "I want a cup of 拿铁 please."
+        await record_api_log("llm", "sample", "ok", prompt_tokens=7, completion_tokens=3)
+        assert await quota.get_global_token_usage_today() == 10
+        settings = await client.put("/api/admin/settings", headers={"X-Admin-Password": "secret"},
+                                    json={"global_daily_token_limit": 10})
+        assert settings.json()["config"]["global_daily_token_limit"] == 10
+        denied = await client.post("/api/sessions", json={})
+        assert denied.status_code == 503 and denied.json()["detail"]["code"] == "GLOBAL_BUDGET_EXCEEDED"
+        ws.send_bytes(b"speech")
+        assert events(ws) == [
+            {"type": "error", "code": "GLOBAL_BUDGET_EXCEEDED", "message": "今日系统对话额度已达上限，可先查看本次复盘"},
+            {"type": "state", "state": "idle"},
+        ]
+        ws.send_json({"type": "end_call"})
+        assert ws.receive_json()["type"] == "call_ended"
+    assert (await client.get("/api/home", headers=user)).json()["today_turns"] == 1
+
+
+async def test_bank_drill_audio_text_and_mistakes(wechat_client, monkeypatch):
+    client = wechat_client
+    await client.post("/api/auth/wechat", json={"code": "one"})
+    monkeypatch.setattr(drills, "build_asr_provider", lambda cfg: FakeASR())
+    monkeypatch.setattr(drills, "build_voice_engine", lambda cfg: CascadedEngine(FakeASR(), FakeLLM(), FakeTTS()))
+    questions = (await client.get("/api/drills")).json()["questions"]
+    assert len(questions) == 3
+    q = questions[0]
+    assert q["id"].startswith("tb:") and q["keywords"]
+    audio = await client.get("/api/drills/" + q["id"] + "/audio")
+    assert audio.content == ("AUDIO:" + q["prompt"]).encode()
+    body = {"question_id": q["id"], "transcript": q["sample_answer"]}
+    assert (await client.post("/api/drills/score-text", json=body)).json()["passed"]
+    result = await client.post("/api/drills/score-audio", data={"question_id": q["id"]},
+                               files={"file": ("test.webm", b"speech")})
+    assert result.json()["sample_answer"] == q["sample_answer"]
+    await client.post("/api/drills/score-text", json={**body, "transcript": "xyz"})
+    conn = await get_db()
+    try:
+        assert await conn.execute_fetchall("SELECT 1 FROM drill_mistakes WHERE question_id = ?", (q["id"],))
+    finally:
+        await conn.close()
+
+
+async def test_phrase_ownership_activity_and_account_cleanup(wechat_client, monkeypatch):
+    client = wechat_client
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
+    monkeypatch.setattr(home, "build_voice_engine", lambda cfg: CascadedEngine(FakeASR(), FakeLLM(), FakeTTS()))
+    guest = (await client.get("/api/home")).json()
+    assert (guest["streak_days"], guest["today_turns"], guest["daily_goal_turns"], guest["saved_phrases_count"]) == (0, 0, 5, 0)
+    assert (await client.get("/api/phrases")).status_code == 401
+    account = (await client.post("/api/auth/wechat", json={"code": "one"})).json()
+    uid = account["user"]["id"]
+    owner = {"X-User-Token": account["token"]}
+    sid = (await client.post("/api/sessions", json={})).json()["session_id"]
+    body = {"language": "en", "better_expression": "Hi there!", "source_session_id": sid}
+    for invalid in [" ", "x" * 301]:
+        assert (await client.post("/api/phrases", json={"better_expression": invalid})).is_error
+    created = (await client.post("/api/phrases", json=body)).json()
+    assert not created["already_saved"]
+    path = "/api/phrases/" + created["item"]["id"]
+    assert (await client.post("/api/phrases", json=body)).json() == {**created, "already_saved": True}
+    assert (await client.get("/api/phrases?language=fr")).json()["total"] == 0
+    audio = await client.get(path + "/audio")
+    assert audio.headers["content-type"] == "audio/mpeg" and audio.content == b"AUDIO:Hi there!"
+    await client.post("/api/auth/wechat", json={"code": "other"})
+    assert (await client.get("/api/phrases")).json()["total"] == 0
+    assert (await client.post("/api/phrases", json=body)).status_code == 404
+    assert (await client.get(path + "/audio")).status_code == 404
+    assert (await client.delete(path)).status_code == 404
+    assert (await client.delete(path, headers=owner)).status_code == 200
+    assert (await client.post("/api/phrases", headers=owner, json=body)).status_code == 200
+    conn = await get_db()
+    try:
+        await conn.executemany("INSERT INTO daily_user_activity VALUES (date('now','localtime',?),?)",
+                               [(f"-{n} days", uid) for n in range(1, 10)])
+        await conn.commit()
+        page = (await client.get("/api/home", headers=owner)).json()
+        detail = (await client.get("/api/admin/users/" + uid)).json()["user"]
+        for data in [page, detail]:
+            assert data["streak_days"] == 10 and data["saved_phrases_count"] == 1
+        assert (await client.delete("/api/admin/users/" + uid)).status_code == 200
+        assert not await conn.execute_fetchall("SELECT 1 FROM saved_phrases WHERE user_id = ?", (uid,))
+    finally:
+        await conn.close()

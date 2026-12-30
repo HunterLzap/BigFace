@@ -10,6 +10,22 @@ from ..levels import LANGUAGES
 from .topic_bank import get_topic_bank_summary
 
 
+async def read_activity_stats(conn, user_id: str) -> dict:
+    rows = await conn.execute_fetchall("""
+        SELECT activity_date FROM daily_user_activity WHERE user_id = ?
+        AND activity_date BETWEEN date('now','localtime','-59 days') AND date('now','localtime')
+    """, (user_id,))
+    days = {date.fromisoformat(row[0]) for row in rows}
+    today = date.today()
+    day = today if today in days else today - timedelta(days=1)
+    streak = 0
+    while day in days:
+        streak += 1
+        day -= timedelta(days=1)
+    count = await conn.execute_fetchall("SELECT COUNT(*) FROM saved_phrases WHERE user_id = ?", (user_id,))
+    return {"streak_days": streak, "saved_phrases_count": count[0][0]}
+
+
 async def get_summary_stats(db_path: str | None = None, user_id: str = "default") -> dict[str, Any]:
     """
     Single-source-of-truth stats computed directly from SQLite sessions & turns for one user:
@@ -209,6 +225,18 @@ async def admin_dashboard(conn, cfg: RuntimeConfig | None = None) -> dict:
           AND created_at < date('now','localtime','+1 day')
     """))[0])
     upstream["llm_success_rate"] = round(100 * upstream["llm_ok"] / max(1, upstream["llm_total"]), 1)
+    tts = (await conn.execute_fetchall("""
+        SELECT COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0) AS ok,
+               COALESCE(SUM(CASE WHEN status = 'fallback' THEN 1 ELSE 0 END), 0) AS fallback,
+               COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS error
+        FROM api_logs WHERE kind = 'tts' AND created_at >= date('now','localtime')
+          AND created_at < date('now','localtime','+1 day')
+    """))[0]
+    # Each synthesis logs one outcome, including successful Edge retries.
+    succeeded = tts["ok"] + tts["fallback"]
+    total = succeeded + tts["error"]
+    upstream.update(tts_total=total, tts_fallback=tts["fallback"],
+                    tts_success_rate=round(100 * succeeded / total, 1) if total else None)
     languages = []
     for row in await conn.execute_fetchall("""
         SELECT language code, COUNT(*) sessions,

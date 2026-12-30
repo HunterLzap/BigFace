@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
+from .topic_bank import get_topic_by_id, topics_for_level
+
 
 @dataclass(frozen=True)
 class DrillQuestion:
@@ -65,22 +67,53 @@ DRILL_BANK: list[DrillQuestion] = [
 DRILL_BY_ID: dict[str, DrillQuestion] = {q.id: q for q in DRILL_BANK}
 
 
+def _topic_question(topic: dict) -> DrillQuestion | None:
+    dialogue = topic.get("sample_dialogue") or []
+    if len(dialogue) < 2 or dialogue[0]["role"] != "ai" or dialogue[1]["role"] != "user":
+        return None
+    prompt, answer = (line["text"].strip() for line in dialogue[:2])
+    if not prompt or not answer or max(len(prompt), len(answer)) > 120:
+        return None
+    words = sorted(dict.fromkeys(_normalize(answer).split()), key=len, reverse=True)
+    if not words:
+        return None
+    return DrillQuestion(
+        "tb:" + topic["id"], topic["language"], topic["level"], prompt,
+        dialogue[0].get("zh") or topic.get("situation_zh") or topic["title_zh"], (answer,), tuple(words[:4]),
+    )
+
+
+def get_drill_question(question_id: str) -> DrillQuestion | None:
+    if question_id.startswith("tb:"):
+        topic = get_topic_by_id(question_id[3:])
+        return _topic_question(topic) if topic else None
+    return DRILL_BY_ID.get(question_id)
+
+
 def get_drills_for_language(language: str, level: int = 1) -> list[dict[str, Any]]:
     items = [q for q in DRILL_BANK if q.language == language]
     if not items:
         items = [q for q in DRILL_BANK if q.language == "en"]
     # Sort closest to requested level first
     items.sort(key=lambda q: (abs(q.level - level), q.level))
+    bank = []
+    for topic in topics_for_level(language, level):
+        question = _topic_question(topic)
+        if question:
+            bank.append(question)
+        if len(bank) == 3:
+            break
     return [
         {
             "id": q.id,
+            "keywords": list(q.keywords),
             "language": q.language,
             "level": q.level,
             "prompt": q.prompt,
             "prompt_zh": q.prompt_zh,
             "sample_answer": q.sample_answers[0],
         }
-        for q in items[:3]
+        for q in (bank + items)[:3]
     ]
 
 
@@ -93,7 +126,7 @@ def score_drill_answer(question_id: str, transcript: str) -> dict[str, Any]:
     Pure local 0-LLM-Token scoring (like Duolingo's classic speaking exercises):
     Combines keyword relevance + sequence similarity against reference answers + utterance completeness.
     """
-    q = DRILL_BY_ID.get(question_id)
+    q = get_drill_question(question_id)
     if not q:
         raise KeyError("题目不存在")
 

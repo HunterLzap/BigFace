@@ -22,9 +22,37 @@ def _env(key: str, default: str = "") -> str:
 
 INT_RANGES = {
     "llm_max_concurrency": (1, 100),
+    "global_daily_token_limit": (0, 2**63 - 1),
     "default_daily_turn_limit": (0, 10000),
     "ad_reward_turns": (1, 200),
     "ad_daily_max_views": (0, 50),
+}
+
+
+CONFIG_KEYS = {
+    *INT_RANGES,
+    "wechat_app_id",
+    "wechat_app_secret",
+    "engine_type",
+    "fallback_llm_base_url",
+    "fallback_llm_api_key",
+    "fallback_llm_model",
+    "ad_unit_id",
+    "llm_base_url",
+    "llm_api_key",
+    "llm_model",
+    "review_llm_base_url",
+    "review_llm_api_key",
+    "review_llm_model",
+    "asr_provider",
+    "asr_base_url",
+    "asr_api_key",
+    "asr_model",
+    "tts_provider",
+    "tts_base_url",
+    "tts_api_key",
+    "tts_model",
+    "tts_voice",
 }
 
 
@@ -66,6 +94,7 @@ class RuntimeConfig:
     fallback_llm_api_key: str = ""
     fallback_llm_model: str = ""
     llm_max_concurrency: int = 10
+    global_daily_token_limit: int = 0
     default_daily_turn_limit: int = 30
     ad_unit_id: str = ""
     ad_reward_turns: int = 15
@@ -105,30 +134,6 @@ class RuntimeConfig:
 
     def with_overrides(self, overrides: dict[str, str]) -> "RuntimeConfig":
         data: dict[str, Any] = self.__dict__.copy()
-        allowed = {
-            "wechat_app_id",
-            "wechat_app_secret",
-            "engine_type",
-            "fallback_llm_base_url",
-            "fallback_llm_api_key",
-            "fallback_llm_model",
-            "ad_unit_id",
-            "llm_base_url",
-            "llm_api_key",
-            "llm_model",
-            "review_llm_base_url",
-            "review_llm_api_key",
-            "review_llm_model",
-            "asr_provider",
-            "asr_base_url",
-            "asr_api_key",
-            "asr_model",
-            "tts_provider",
-            "tts_base_url",
-            "tts_api_key",
-            "tts_model",
-            "tts_voice",
-        }
         for k, v in overrides.items():
             if k in INT_RANGES:
                 low, high = INT_RANGES[k]
@@ -136,7 +141,7 @@ class RuntimeConfig:
                     data[k] = max(low, min(high, int(v)))
                 except (TypeError, ValueError, OverflowError):
                     continue
-            elif k in allowed and v is not None:
+            elif k in CONFIG_KEYS and v is not None:
                 data[k] = v.strip()
         return RuntimeConfig(**data)
 
@@ -147,6 +152,9 @@ class RuntimeConfig:
         return base_url, api_key, model
 
     def masked_dict(self) -> dict[str, Any]:
+        return self.public_dict()
+
+    def public_dict(self) -> dict[str, Any]:
         def mask(key: str) -> str:
             if not key:
                 return ""
@@ -168,6 +176,7 @@ class RuntimeConfig:
             "fallback_llm_base_url": self.fallback_llm_base_url,
             "fallback_llm_model": self.fallback_llm_model,
             "llm_max_concurrency": self.llm_max_concurrency,
+            "global_daily_token_limit": self.global_daily_token_limit,
             "default_daily_turn_limit": self.default_daily_turn_limit,
             "ad_unit_id": self.ad_unit_id,
             "ad_reward_turns": self.ad_reward_turns,

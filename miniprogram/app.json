@@ -5,7 +5,8 @@
     "pages/drill/drill",
     "pages/review/review",
     "pages/history/history",
-    "pages/profile/profile"
+    "pages/profile/profile",
+    "pages/phrases/phrases"
   ],
   "tabBar": {
     "color": "#9CA3AF",

@@ -1,63 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronRight, UserPlus, X } from 'lucide-react'
 
-import { ADMIN_INPUT_CLASS, adminApiUrl, type AdminData } from '../lib/admin'
+import { ADMIN_INPUT_CLASS, adminApiUrl, type AdminData, type AdminUser, type AdminUserDetail } from '../lib/admin'
 
-export interface AdminUser {
-  id: string
-  username: string
-  nickname?: string | null
-  avatar_url?: string | null
-  auth_type: 'wechat' | 'password'
-  status: 'active' | 'disabled'
-  daily_turn_limit: number | null
-  effective_daily_limit: number
-  turns_today: number
-  ad_views_today: number
-  sessions_count: number
-  total_tokens: number
-  last_active_at: string | null
-  created_at: string
-}
+export type { AdminUser }
 
 interface UserPage {
   page: number
   page_size: number
   total: number
   items: AdminUser[]
-}
-
-interface UserDetailResponse {
-  user: AdminUser
-  quota: {
-    used_today: number
-    base_limit: number
-    bonus_today: number
-    total_limit: number
-    remaining: number
-    unlimited: boolean
-    ad_views_today: number
-    ad_daily_max_views: number
-  }
-  progress: Array<{
-    code: string
-    name: string
-    current_level: number
-    completed_slots: number
-    slots_per_level: number
-  }>
-  recent_sessions: Array<{
-    id: string
-    scenario_title: string
-    language: string
-    language_name: string
-    level: number
-    mode: string
-    status: string
-    user_turns: number
-    total_tokens: number
-    started_at: string
-  }>
 }
 
 const filters = { '': '全部', wechat: '微信', password: '账密', disabled: '已禁用' } as const
@@ -441,7 +393,7 @@ function UserDetailDrawer({
   onUpdated: () => void
   onDeleted: (data: AdminData) => void
 }) {
-  const [detail, setDetail] = useState<UserDetailResponse | null>(null)
+  const [detail, setDetail] = useState<AdminUserDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
 
@@ -457,7 +409,7 @@ function UserDetailDrawer({
         credentials: 'same-origin',
       })
       if (!res.ok) throw new Error()
-      const body: UserDetailResponse = await res.json()
+      const body: AdminUserDetail = await res.json()
       setDetail(body)
       setQuotaInput(body.user.daily_turn_limit === null ? '' : String(body.user.daily_turn_limit))
     } catch {
@@ -743,7 +695,11 @@ function UserDetailDrawer({
 
               {/* Language Progress */}
               <section className="space-y-3 rounded-3xl bg-white p-5 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
-                <h4 className="text-sm font-extrabold text-[#1F2937]">语种进度</h4>
+                <h4 className="text-sm font-extrabold text-[#1F2937]">练习进度</h4>
+                <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm tabular-nums">
+                  <span>连续练习 <strong>{detail.user.streak_days ?? 0} 天</strong></span>
+                  <span>表达本收藏 <strong>{detail.user.saved_phrases_count ?? 0} 句</strong></span>
+                </div>
                 {practicedProgress.length === 0 ? (
                   <p className="py-2 text-xs text-[#9CA3AF]">暂无已练语种</p>
                 ) : (

@@ -1,0 +1,11 @@
+.book { padding: 24rpx 36rpx 60rpx; font-size: 26rpx; color: #6B7280; }
+.empty { margin-top: 30vh; text-align: center; }
+.filters { white-space: nowrap; margin-bottom: 22rpx; }
+.filters text { display: inline-block; padding: 16rpx 26rpx; border-radius: 40rpx; }
+.active { background: #E9F8DE; }
+.active, .listen { color: #347D00; font-weight: 700; }
+.phrase { margin-bottom: 24rpx; padding: 32rpx 32rpx 12rpx; line-height: 1.6; overflow-wrap: anywhere; }
+.expression { color: #1F2937; font-size: 32rpx; font-weight: 700; }
+.original, .note { display: block; margin-top: 14rpx; }
+.actions { display: flex; justify-content: space-between; margin-top: 12rpx; }
+.actions text { padding: 16rpx 0; }

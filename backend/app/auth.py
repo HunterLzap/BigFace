@@ -3,6 +3,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import time
+from collections import OrderedDict
+from ipaddress import ip_address
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, WebSocket
@@ -167,16 +170,63 @@ def check_admin_secret(candidate: str | None) -> bool:
     secret = get_admin_secret()
     if not secret:
         return True
-    return bool(candidate) and candidate.strip() == secret
+    return bool(candidate) and hmac.compare_digest(candidate.strip().encode(), secret.encode())
+
+
+_admin_failures: OrderedDict[str, list[float]] = OrderedDict()
+_MAX_ADMIN_IPS = 10_000
+
+
+def _admin_ip(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if peer not in ("127.0.0.1", "::1"):
+        return peer
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",")
+    for value in [request.headers.get("X-Real-IP", ""), *reversed(forwarded)]:
+        try:
+            address = ip_address(value.strip())
+        except ValueError:
+            continue
+        if not address.is_loopback:
+            return str(address)
+    return peer
+
+
+def verify_admin_password(request: Request, password: str) -> None:
+    ip = _admin_ip(request)
+    now = time.monotonic()
+    failures = [ts for ts in _admin_failures.get(ip, ()) if now - ts < 600]
+    if len(failures) >= 5:
+        raise HTTPException(429, "尝试次数过多，请 10 分钟后再试")
+    if check_admin_secret(password):
+        _admin_failures.pop(ip, None)
+        return
+    _admin_failures[ip] = [*failures, now]
+    _admin_failures.move_to_end(ip)
+    if len(_admin_failures) > _MAX_ADMIN_IPS:
+        _admin_failures.popitem(last=False)
+    raise HTTPException(401, "管理口令不正确")
+
+
+async def admin_authenticated(request: Request) -> bool:
+    if not is_admin_auth_enabled():
+        return True
+    password = request.headers.get("X-Admin-Password")
+    if password is not None:
+        verify_admin_password(request, password)
+        return True
+    token = request.cookies.get("bigface_admin")
+    if not token:
+        return False
+    conn = await get_db()
+    try:
+        return bool(await conn.execute_fetchall(
+            "SELECT 1 FROM admin_sessions WHERE token = ? AND expires_at > datetime('now')", (token,)
+        ))
+    finally:
+        await conn.close()
 
 
 async def require_admin(request: Request) -> None:
-    if not is_admin_auth_enabled():
-        return
-    token = (
-        request.headers.get("X-Admin-Password")
-        or request.cookies.get("bigface_admin")
-        or request.query_params.get("admin_key")
-    )
-    if not check_admin_secret(token):
+    if not await admin_authenticated(request):
         raise HTTPException(status_code=401, detail="管理口令无效")

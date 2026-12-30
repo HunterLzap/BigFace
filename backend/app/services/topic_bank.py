@@ -31,6 +31,48 @@ def _load_topics(language: str, level: int, bank_dir: Path) -> list[dict]:
     return topics
 
 
+def topics_for_level(language: str, level: int) -> list[dict]:
+    if language not in LANGUAGES or level not in LEVELS:
+        return []
+    return _load_topics(language, level, PROJECT_ROOT / "topic_bank")
+
+
+@lru_cache(maxsize=64)
+def _topic_index(language: str, level: int) -> dict:
+    return {t["id"]: t for t in topics_for_level(language, level)}
+
+
+def get_topic_by_id(topic_id: str) -> dict | None:
+    match = re.fullmatch(r"([a-z]+)-l([1-6])-[0-9]+", topic_id)
+    if not match or match[1] not in LANGUAGES:
+        return None
+    return _topic_index(match[1], int(match[2])).get(topic_id)
+
+
+def get_featured_topics(language: str, level: int, limit: int = 6) -> list[dict]:
+    pool = sorted(topics_for_level(language, level), key=lambda t: not t.get("scene_4w"))
+    items = []
+    for t in pool[:limit]:
+        scene = t.get("scene_4w") or {}
+        items.append({
+            "id": t["id"], "title": t["title_zh"], "scene_label": t.get("scene") or t["title_zh"],
+            "who": scene.get("who", ""), "where": scene.get("where", ""), "goal": scene.get("goal", ""),
+        })
+    return items
+
+
+def extract_stuck_lines(topic: dict, limit: int = 3) -> list[dict]:
+    lines = []
+    for item in topic.get("stuck_lines") or []:
+        if isinstance(item, str):
+            item = {"text": item}
+        if isinstance(item, dict):
+            text = (item.get("text") or item.get("phrase") or "").strip()
+            if text:
+                lines.append({"text": text, "zh": (item.get("zh") or "").strip()})
+    return lines[:limit]
+
+
 def is_random_topic_request(text: str) -> bool:
     # Match the whole request so “推荐一个关于量子物理的话题” keeps its subject.
     text = re.sub(r"[\s，。！？,.!?]+", "", text.casefold())

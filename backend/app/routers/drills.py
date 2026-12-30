@@ -9,7 +9,7 @@ from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..engines import build_voice_engine
 from ..levels import LANGUAGES, SLOTS_PER_LEVEL
 from ..providers import build_asr_provider
-from ..services.drill import DRILL_BY_ID, get_drills_for_language, score_drill_answer
+from ..services.drill import DRILL_BY_ID, get_drill_question, get_drills_for_language, score_drill_answer
 
 router = APIRouter(prefix="/api/drills", tags=["drills"])
 
@@ -42,7 +42,7 @@ async def get_drill_audio(
     voice: str = "",
     _user: AuthUser = Depends(get_current_user),
 ):
-    q = DRILL_BY_ID.get(question_id)
+    q = get_drill_question(question_id)
     if not q:
         raise HTTPException(status_code=404, detail="题目不存在")
     cfg = await load_runtime_config()
@@ -63,7 +63,7 @@ async def _record_drill_mistake_if_needed(user_id: str, question_id: str, result
     """Persist sub-optimal drill answers (< 80) into drill_mistakes so nothing is lost."""
     if result.get("score", 100) >= 80 or not result.get("transcript"):
         return
-    q = DRILL_BY_ID.get(question_id)
+    q = get_drill_question(question_id)
     if not q:
         return
     conn = await get_db()
@@ -108,7 +108,7 @@ async def score_drill_audio(
     file: UploadFile = File(...),
     user: AuthUser = Depends(get_current_user),
 ) -> dict:
-    q = DRILL_BY_ID.get(question_id)
+    q = get_drill_question(question_id)
     if not q:
         raise HTTPException(status_code=404, detail="题目不存在")
 

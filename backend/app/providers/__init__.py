@@ -5,6 +5,7 @@ from .asr_openai import OpenAICompatibleASR
 from .base import ASRProvider, LLMProvider, TTSProvider
 from .llm_openai import OpenAICompatibleLLM, ResilientLLM
 from .tts_edge import EdgeTTSProvider
+from .tts_fallback import ResilientTTS
 from .tts_mimo import MiMoTTSProvider
 from .tts_openai import OpenAICompatibleTTS
 
@@ -43,17 +44,20 @@ def build_review_llm_provider(cfg: RuntimeConfig) -> LLMProvider:
 def build_tts_provider(cfg: RuntimeConfig) -> TTSProvider:
     provider = cfg.tts_provider.lower()
     if provider == "mimo":
-        return MiMoTTSProvider(
+        primary = MiMoTTSProvider(
             base_url=cfg.tts_base_url,
             api_key=cfg.tts_api_key,
             model=cfg.tts_model,
             default_voice=cfg.tts_voice or "mimo_default",
         )
-    if provider == "openai":
-        return OpenAICompatibleTTS(
+    elif provider == "openai":
+        primary = OpenAICompatibleTTS(
             base_url=cfg.tts_base_url,
             api_key=cfg.tts_api_key,
             model=cfg.tts_model,
             default_voice=cfg.tts_voice or "alloy",
         )
-    return EdgeTTSProvider()
+    else:
+        return EdgeTTSProvider()
+    # ResilientTTS records the final outcome, including Edge retries.
+    return ResilientTTS(primary, EdgeTTSProvider(log_requests=False), primary_name=provider)

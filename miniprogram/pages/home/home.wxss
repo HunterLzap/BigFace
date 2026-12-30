@@ -83,6 +83,19 @@
   color: #6B7280;
 }
 .dot { color: #D1D5DB; }
+.featured { margin-top: 42rpx; font-size: 26rpx; font-weight: 700; }
+.topics { margin-top: 16rpx; white-space: nowrap; }
+.topic {
+  display: inline-block;
+  vertical-align: top;
+  width: 296rpx;
+  padding: 22rpx;
+  margin-right: 16rpx;
+  border-radius: 24rpx;
+  background: #fff;
+}
+.topic text { display: block; overflow: hidden; text-overflow: ellipsis; }
+.role { margin-top: 10rpx; color: #6B7280; font-size: 24rpx; font-weight: 400; }
 .main-area {
   margin: auto 0;
   padding: 36rpx 0;

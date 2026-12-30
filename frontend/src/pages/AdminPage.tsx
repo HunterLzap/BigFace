@@ -213,7 +213,12 @@ export function AdminPage() {
       body: JSON.stringify({ password }),
     })
     if (!res.ok) {
-      setAuthError('口令不正确')
+      if (res.status === 429) {
+        const body = await res.json().catch(() => null)
+        setAuthError(typeof body?.detail === 'string' ? body.detail : '登录过于频繁，请稍后再试')
+      } else {
+        setAuthError('口令不正确')
+      }
       return
     }
     setAuthenticated(true)
@@ -792,6 +797,9 @@ export function AdminPage() {
               <div className="space-y-4 rounded-3xl bg-white p-6 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
                 {(form.tts_provider || 'edge') !== 'edge' && (
                   <>
+                    <span className="inline-block rounded-full bg-[#58CC02]/14 px-3 py-1 text-xs font-bold text-[#357D00]">
+                      异常时自动回退内置语音
+                    </span>
                     <div>
                       <label className="mb-1.5 block text-xs font-bold text-[#6B7280]">
                         Base URL
@@ -1026,6 +1034,7 @@ export function AdminPage() {
                 <SettingsCard
                   title="对话额度与激励广告"
                   fields={quotaFields}
+                  tokensToday={data.dashboard?.overview.tokens_today}
                   config={data.config}
                   onSaved={(result) => {
                     setData(result)
@@ -1065,6 +1074,7 @@ const wechatFields: Field[] = [
 ]
 const quotaFields: Field[] = [
   { key: 'default_daily_turn_limit', label: '每日免费句数', min: 0, max: 10000 },
+  { key: 'global_daily_token_limit', label: '全站每日 Token 上限', min: 0 },
   { key: 'ad_unit_id', label: '激励视频广告位 ID' },
   { key: 'ad_reward_turns', label: '单次奖励句数', min: 1, max: 200 },
   { key: 'ad_daily_max_views', label: '每日广告上限', min: 0, max: 50 },
@@ -1076,11 +1086,13 @@ function SettingsCard({
   config,
   onSaved,
   model,
+  tokensToday,
 }: {
   title: string
   fields: Field[]
   config: AdminConfig
   onSaved: (data: AdminData) => void
+  tokensToday?: number
   model?: 'llm' | 'fallback_llm'
 }) {
   const [draft, setDraft] = useState<Record<string, string>>({})
@@ -1175,6 +1187,11 @@ function SettingsCard({
           >
             <label htmlFor={key} className="mb-1.5 block text-xs font-bold text-[#6B7280]">
               {label}
+              {key === 'global_daily_token_limit' && (
+                <span className="ml-2 font-normal">
+                  0 表示不限{tokensToday != null && ` · 今日已消耗 ${tokensToday.toLocaleString()}`}
+                </span>
+              )}
             </label>
             <input
               id={key}

@@ -13,6 +13,23 @@ AD_MIN_WAIT_SECONDS = 10
 AD_TICKET_TTL_SECONDS = 600
 
 
+async def get_global_token_usage_today() -> int:
+    conn = await get_db()
+    try:
+        rows = await conn.execute_fetchall("""
+            SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM upstream_call_logs
+            WHERE local_created_at >= date('now', 'localtime')
+              AND local_created_at < date('now', 'localtime', '+1 day')
+        """)
+        return rows[0][0]
+    finally:
+        await conn.close()
+
+
+async def is_global_token_budget_exceeded(cfg: RuntimeConfig) -> bool:
+    return cfg.global_daily_token_limit > 0 and await get_global_token_usage_today() >= cfg.global_daily_token_limit
+
+
 async def read_quota(conn: aiosqlite.Connection, user_id: str, cfg: RuntimeConfig) -> dict:
     row = (await conn.execute_fetchall("""
         SELECT COALESCE(u.daily_turn_limit, ?) AS base_limit,
@@ -60,7 +77,7 @@ async def touch_user_active(user_id: str, db_path: str | None = None) -> None:
                 INSERT OR IGNORE INTO daily_user_activity(activity_date, user_id)
                 SELECT date(last_active_at), id FROM users WHERE id = ?
             """, (user_id,))
-            await conn.execute("DELETE FROM daily_user_activity WHERE activity_date < date('now','localtime','-6 days')")
+            await conn.execute("DELETE FROM daily_user_activity WHERE activity_date < date('now','localtime','-59 days')")
         await conn.commit()
     finally:
         await conn.close()

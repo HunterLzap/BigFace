@@ -1,0 +1,21 @@
+<view class="book">
+  <view wx:if="{{loading}}" class="empty">加载中…</view>
+  <view wx:elif="{{failed}}" class="empty" bindtap="onLoad">加载失败，点击重试</view>
+  <view wx:elif="{{!items.length}}" class="empty">在复盘页收藏地道表达，随时回来重听</view>
+  <block wx:else>
+    <scroll-view scroll-x class="filters">
+      <text class="{{!language ? 'active' : ''}}" data-code="" bindtap="filterLanguage">全部</text>
+      <text wx:for="{{languages}}" wx:key="code" class="{{language === item.code ? 'active' : ''}}"
+        data-code="{{item.code}}" bindtap="filterLanguage">{{item.name}}</text>
+    </scroll-view>
+    <view wx:for="{{items}}" wx:key="id" class="card phrase">
+      <text class="expression">{{item.better_expression}}</text>
+      <text wx:if="{{item.original && item.original !== item.better_expression}}" class="original">原句　{{item.original}}</text>
+      <text wx:if="{{item.note}}" class="note">{{item.note}}</text>
+      <view class="actions">
+        <text class="listen" data-id="{{item.id}}" bindtap="playPhrase">{{playingId === item.id ? '停止' : '听发音'}}</text>
+        <text data-id="{{item.id}}" bindtap="deletePhrase">删除</text>
+      </view>
+    </view>
+  </block>
+</view>

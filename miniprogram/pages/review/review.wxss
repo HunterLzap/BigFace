@@ -229,3 +229,6 @@
   height: 98rpx;
   font-size: 32rpx;
 }
+.save-phrase { padding-top: 18rpx; color: #8CE83A; font-size: 26rpx; font-weight: 700; }
+.share-btn { margin-top: 24rpx; color: #4B5563; background: transparent; font-size: 28rpx; }
+.share-btn::after { border: none; }

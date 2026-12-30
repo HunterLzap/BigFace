@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ..auth import AuthUser, get_current_user
 from ..db import get_db, load_runtime_config
 from ..levels import LANGUAGES
-from ..services.quota import get_user_quota, touch_user_active
+from ..services.quota import get_user_quota, is_global_token_budget_exceeded, touch_user_active
+from ..services.topic_bank import extract_stuck_lines, get_featured_topics, get_topic_by_id
 from ..services.hint import get_reply_hints_cached
 from ..services.review import generate_or_get_review
 from ..services.translate import translate_turn_cached
@@ -21,8 +22,14 @@ class CreateSessionPayload(BaseModel):
     language: str = "en"
     level: int = 1
     scenario_id: str | None = None
+    topic_id: str | None = None
     custom_topic: str | None = None
     mode: str = "practice"  # "practice" | "exam"
+
+
+@router.get("/topics/featured")
+def featured_topics(language: str = "en", level: int = 1, limit: int = Query(6, ge=1, le=12)) -> dict:
+    return {"topics": get_featured_topics(language, level, limit)}
 
 
 @router.post("/sessions")
@@ -34,6 +41,8 @@ async def create_session(
     level = max(1, min(6, payload.level))
     mode = "exam" if payload.mode == "exam" else "practice"
     cfg = await load_runtime_config()
+    if await is_global_token_budget_exceeded(cfg):
+        raise HTTPException(503, {"message": "今日系统对话额度已达上限，明天再来练习吧", "code": "GLOBAL_BUDGET_EXCEEDED"})
     await touch_user_active(user.id)
     quota = await get_user_quota(user.id, cfg)
     if not quota["unlimited"] and quota["remaining"] <= 0:
@@ -45,7 +54,14 @@ async def create_session(
         scenario_title = (payload.custom_topic or "").strip()
 
         setup_stage = "active"
-        if mode == "exam":
+        topic_id = (payload.topic_id or "").strip() or None
+        if topic_id:
+            topic = get_topic_by_id(topic_id)
+            if not topic:
+                raise HTTPException(404, "场景不存在")
+            lang_code, level, scenario_title = topic["language"], topic["level"], topic["title_zh"]
+            scenario_id = None
+        elif mode == "exam":
             scenario_title = f"L{level} 晋级考核"
             scenario_id = None
         elif scenario_id:
@@ -64,10 +80,10 @@ async def create_session(
         session_id = uuid.uuid4().hex[:16]
         await conn.execute(
             """
-            INSERT INTO sessions (id, user_id, scenario_id, scenario_title, language, level, mode, engine_type, status, setup_stage)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+            INSERT INTO sessions (id, user_id, scenario_id, scenario_title, language, level, mode, engine_type, status, setup_stage, topic_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
             """,
-            (session_id, user.id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type, setup_stage),
+            (session_id, user.id, scenario_id, scenario_title, lang_code, level, mode, cfg.engine_type, setup_stage, topic_id),
         )
         await conn.commit()
     finally:
@@ -76,6 +92,7 @@ async def create_session(
     return {
         "session_id": session_id,
         "scenario_id": scenario_id,
+        "topic_id": topic_id,
         "scenario_title": scenario_title,
         "language": lang_code,
         "level": level,
@@ -183,6 +200,7 @@ async def get_session_detail(
     return {
         "session": {
             "id": session["id"],
+            "topic_id": session["topic_id"],
             "scenario_title": session["scenario_title"],
             "language": session["language"],
             "level": session["level"],
@@ -197,16 +215,27 @@ async def get_session_detail(
     }
 
 
-async def _ensure_session_owner(session_id: str, user_id: str) -> None:
+async def _ensure_session_owner(session_id: str, user_id: str) -> str | None:
     conn = await get_db()
     try:
         cur = await conn.execute(
-            "SELECT 1 FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
+            "SELECT topic_id FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id)
         )
-        if not await cur.fetchone():
+        row = await cur.fetchone()
+        if not row:
             raise HTTPException(status_code=404, detail="会话不存在")
+        return row["topic_id"]
     finally:
         await conn.close()
+
+
+@router.get("/sessions/{session_id}/stuck-lines")
+async def stuck_lines(session_id: str, user: AuthUser = Depends(get_current_user)) -> dict:
+    topic_id = await _ensure_session_owner(session_id, user.id)
+    topic = get_topic_by_id(topic_id) if topic_id else None
+    if not topic:
+        return {"topic_id": "", "stuck_lines": []}
+    return {"topic_id": topic_id, "stuck_lines": extract_stuck_lines(topic)}
 
 
 @router.post("/sessions/{session_id}/review")

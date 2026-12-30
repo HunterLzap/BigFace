@@ -166,6 +166,7 @@ function request(path, method = 'GET', data) {
           reject(err)
         } else {
           const err = new Error(message || '请求失败，请稍后重试')
+          if (res.statusCode === 503 && detail && detail.code) err.code = detail.code
           reject(err)
         }
       },
@@ -219,7 +220,7 @@ function uploadDrillAudio(questionId, filePath) {
         } else if (res.statusCode === 403) {
           reject(forbidden(body.detail))
         } else {
-          reject(new Error(body.detail || `评分失败 (${res.statusCode})`))
+          reject(new Error(body.detail || '评分失败，请稍后重试'))
         }
       },
       fail() {
@@ -259,6 +260,10 @@ function uploadAvatar(filePath) {
   })
 }
 
+function getTurnHints(sessionId, turnIndex) {
+  return request(`/api/sessions/${sessionId}/turns/${turnIndex}/hint`, 'POST')
+}
+
 module.exports = {
   redirectIfUnauthorized,
   getToken,
@@ -281,6 +286,14 @@ module.exports = {
   listVoices: (language) => request(`/api/voices?language=${encodeURIComponent(language)}`),
   createScenario: (payload) => request('/api/scenarios', 'POST', payload),
   createSession: (payload) => request('/api/sessions', 'POST', payload),
+  getFeaturedTopics: (language, level, limit = 6) =>
+    request(`/api/topics/featured?language=${encodeURIComponent(language)}&level=${level}&limit=${limit}`),
+  getStuckLines: (id) => request(`/api/sessions/${encodeURIComponent(id)}/stuck-lines`),
+  listPhrases: (language = '', limit = 50, offset = 0) =>
+    request(`/api/phrases?language=${encodeURIComponent(language)}&limit=${limit}&offset=${offset}`),
+  savePhrase: (payload) => request('/api/phrases', 'POST', payload),
+  deletePhrase: (id) => request(`/api/phrases/${encodeURIComponent(id)}`, 'DELETE'),
+  downloadPhraseAudio: (id) => downloadAudio(`/api/phrases/${encodeURIComponent(id)}/audio`),
   prepareAdReward: () => request('/api/quota/ad/prepare', 'POST'),
   claimAdReward: (ticket) => request('/api/quota/ad/claim', 'POST', { ticket }),
   listSessions: () => request('/api/sessions'),
@@ -288,8 +301,8 @@ module.exports = {
   getOrCreateReview: (id) => request(`/api/sessions/${id}/review`, 'POST'),
   translateTurn: (sessionId, turnIndex) =>
     request(`/api/sessions/${sessionId}/turns/${turnIndex}/translate`, 'POST'),
-  hintTurn: (sessionId, turnIndex) =>
-    request(`/api/sessions/${sessionId}/turns/${turnIndex}/hint`, 'POST'),
+  hintTurn: getTurnHints,
+  getTurnHints,
   listExpressions: () => request('/api/expressions'),
   listDrills: (language, level) =>
     request(`/api/drills?language=${encodeURIComponent(language)}&level=${level}`),

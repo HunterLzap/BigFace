@@ -34,6 +34,7 @@ Page({
     watchingAd: false,
     stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
     learningLanguages: [],
+    savedCount: 0,
     prefs: api.loadPrefs(),
     volumePercent: 100,
     voices: [{ id: '', label: '默认自动' }],
@@ -76,6 +77,7 @@ Page({
       ...quotaState(null),
       stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
       learningLanguages: [],
+      savedCount: 0,
       voices: [{ id: '', label: '默认自动' }],
       voiceLabels: ['默认自动'],
       voiceIndex: 0,
@@ -121,7 +123,11 @@ Page({
         ...this._userPatch(user),
         language: activeLang,
         ...quotaState(home.quota),
-        stats: home.stats || { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
+        stats: {
+          today_sentences: 0, learned_sentences: 0, ...home.stats,
+          streak_days: home.streak_days != null ? home.streak_days : (home.stats && home.stats.streak_days) || 0,
+        },
+        savedCount: home.saved_phrases_count || 0,
         learningLanguages: buildLearningLanguages(home.languages, activeLang),
       })
       await this.loadVoices(activeLang)
@@ -154,6 +160,11 @@ Page({
       if (err && err.code === 'UNAUTHORIZED') this.resetGuest()
       if (err && err.code === 'FORBIDDEN') this.handleForbidden(err)
     }
+  },
+
+  async openPhrases() {
+    if (!this.data.authenticated) await this.onWechatLogin()
+    if (this.data.authenticated) wx.navigateTo({ url: '/pages/phrases/phrases' })
   },
 
   async onWechatLogin() {

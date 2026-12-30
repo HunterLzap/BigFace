@@ -20,6 +20,9 @@ Page({
     connected: false,
     durationText: '00:00',
     replayHint: '',
+    userTranscript: '',
+    budgetBlocked: false,
+    showingLines: false,
     errorMsg: '',
     showSubtitle: false,
     lastTurnIndex: null,
@@ -85,6 +88,8 @@ Page({
   },
 
   onUnload() {
+    clearTimeout(this.replayTimer)
+    this.hintRequest = null
     this.closedManually = true
     if (this.timerId) clearInterval(this.timerId)
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
@@ -128,6 +133,7 @@ Page({
     })
 
     task.onMessage((msg) => {
+      if (this.data.budgetBlocked) return
       if (msg.data instanceof ArrayBuffer) {
         this.setData({ phase: 'speaking' })
         this.player.enqueueArrayBuffer(msg.data)
@@ -136,7 +142,9 @@ Page({
       if (typeof msg.data === 'string') {
         let ev = null
         try { ev = JSON.parse(msg.data) } catch (e) { return }
-        if (ev.type === 'quota_exceeded') {
+        if (ev.type === 'user_transcript') {
+          this.setData({ userTranscript: ev.text || '' })
+        } else if (ev.type === 'quota_exceeded') {
           if (this.data.phase === 'recording') this.onCancelRecord()
           this.setData({ ...quotaState(ev.quota), quotaOpen: true, phase: 'idle', errorMsg: '' })
         } else if (ev.type === 'state') {
@@ -146,7 +154,11 @@ Page({
           this.setData({ phase: ev.state })
         } else if (ev.type === 'assistant_turn_start') {
           this.player.beginNewReply()
+          this.hintRequest = null
           this.setData({
+            userTranscript: '',
+            loadingHints: false,
+            showingLines: false,
             lastTurnIndex: ev.turn_index,
             lastSentence: ev.text || '',
             translationZh: '',
@@ -162,6 +174,11 @@ Page({
           if (ev.turn_index !== undefined && ev.turn_index !== null) patch.lastTurnIndex = ev.turn_index
           this.setData(patch)
         } else if (ev.type === 'session_meta') {
+          const key = ev.topic_id || ev.scenario_title || ''
+          if (key !== this.topicKey) {
+            this.topicKey = key
+            this._resetHints()
+          }
           if (ev.scenario_title) {
             this.setData({ title: ev.scenario_title })
           }
@@ -173,6 +190,15 @@ Page({
         } else if (ev.type === 'call_ended') {
           this._goReview()
         } else if (ev.type === 'error') {
+          if (ev.code === 'GLOBAL_BUDGET_EXCEEDED') {
+            if (this.data.phase === 'recording') this.onCancelRecord()
+            this._resetHints()
+            this.setData({
+              budgetBlocked: true, phase: 'idle', quotaOpen: false, userTranscript: '',
+              errorMsg: ev.message || '今日对话服务已达上限，挂断后可查看复盘',
+            })
+            return
+          }
           this.setData({ errorMsg: ev.message || '出错了', phase: 'idle' })
         }
       }
@@ -181,7 +207,7 @@ Page({
     task.onClose((res) => {
       this.socketTask = null
       this.setData({ connected: false })
-      if (this.closedManually) return
+      if (this.closedManually || this.data.budgetBlocked) return
       const code = res && res.code
       if (code === 4401) return this._loginExpired()
       if (code === 4403 || code === 4404) {
@@ -208,7 +234,7 @@ Page({
     fs.readFile({
       filePath,
       success: (res) => {
-        if (this.data.quotaOpen) return
+        if (this.data.quotaOpen || this.data.budgetBlocked) return
         if (!this.socketTask || !this.data.connected) {
           this.setData({ errorMsg: '连接已断开，正在重连', phase: 'idle' })
           return
@@ -224,7 +250,8 @@ Page({
 
   _flashHint(txt) {
     this.setData({ replayHint: txt })
-    setTimeout(() => this.setData({ replayHint: '' }), 1200)
+    clearTimeout(this.replayTimer)
+    this.replayTimer = setTimeout(() => this.setData({ replayHint: '' }), 1200)
   },
 
   onTapReplay() {
@@ -236,7 +263,7 @@ Page({
   },
 
   onSlowReplay() {
-    if (this.data.phase === 'recording' || this.data.phase === 'thinking') return
+    if (!this.data.lastSentence || this.data.phase === 'recording' || this.data.phase === 'thinking') return
     if (this.player.replayLast(0.8)) {
       this.setData({ phase: 'speaking' })
       this._flashHint('0.8x')
@@ -244,9 +271,9 @@ Page({
   },
 
   _startActualRecord() {
-    if (this.data.quotaOpen) return
+    if (this.data.quotaOpen || this.data.budgetBlocked) return
     this.recordCancelled = false
-    this.setData({ phase: 'recording', errorMsg: '' })
+    this.setData({ phase: 'recording', errorMsg: '', userTranscript: '' })
     this.recorder.start({
       duration: 60000,
       sampleRate: 16000,
@@ -257,6 +284,7 @@ Page({
   },
 
   onPrimaryPress() {
+    if (this.data.budgetBlocked) return
     this.setData({ errorMsg: '' })
     if (this.data.phase === 'recording') {
       this.recordCancelled = false
@@ -303,6 +331,12 @@ Page({
     }
   },
 
+  _resetHints() {
+    this.stuckLines = null
+    this.hintRequest = null
+    this.setData({ hints: [], loadingHints: false, showingLines: false, showHints: false })
+  },
+
   async toggleHints() {
     if (this.data.isExam || this.data.lastTurnIndex === null) return
     if (this.data.showHints) {
@@ -311,24 +345,51 @@ Page({
     }
     this.setData({ showHints: true })
     if (this.data.hints.length || this.data.loadingHints) return
-    this.setData({ loadingHints: true })
+    return this._loadHints(false)
+  },
+
+  changeHints() {
+    if (this.data.showingLines && !this.data.loadingHints) return this._loadHints(true)
+  },
+
+  async _loadHints(forceAI) {
+    const { sessionId, lastTurnIndex } = this.data
+    const request = {}
+    this.hintRequest = request
+    this.setData({ loadingHints: true, errorMsg: '' })
     try {
-      const res = await api.hintTurn(this.data.sessionId, this.data.lastTurnIndex)
-      this.setData({ hints: res.hints || [] })
+      if (!forceAI && !this.stuckLines) {
+        try {
+          const res = await api.getStuckLines(sessionId)
+          if (this.hintRequest !== request) return
+          this.stuckLines = (res.stuck_lines || []).slice(0, 3)
+        } catch (err) {
+          if (err.code === 'UNAUTHORIZED' || err.code === 'FORBIDDEN') throw err
+          if (this.hintRequest !== request) return
+        }
+      }
+      if (!forceAI && this.stuckLines && this.stuckLines.length) {
+        this.setData({ hints: this.stuckLines, showingLines: true })
+        return
+      }
+      const res = await api.getTurnHints(sessionId, lastTurnIndex)
+      if (this.hintRequest === request) this.setData({ hints: res.hints || [], showingLines: false })
     } catch (err) {
-      if (err && err.code === 'UNAUTHORIZED') return this._loginExpired()
-      this.setData({ errorMsg: err.message || '提示失败', showHints: false })
+      if (this.hintRequest !== request) return
+      if (err.code === 'UNAUTHORIZED' || err.code === 'FORBIDDEN') return this._loginExpired()
+      this.setData({ errorMsg: err.message || '提示失败', showHints: forceAI })
     } finally {
-      this.setData({ loadingHints: false })
+      if (this.hintRequest === request) this.setData({ loadingHints: false })
     }
   },
 
   onSwitchTopic() {
-    if (this.data.isExam) return
+    if (this.data.isExam || this.data.budgetBlocked) return
     this.player.stop()
+    this._resetHints()
     this.setData({
-      showHints: false,
-      hints: [],
+      lastTurnIndex: null,
+      userTranscript: '',
       translationZh: '',
       phase: 'thinking',
     })

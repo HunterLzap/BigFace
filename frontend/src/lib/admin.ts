@@ -15,6 +15,7 @@ export interface AdminConfig {
   fallback_llm_has_key?: boolean
   fallback_llm_model?: string
   llm_max_concurrency?: number
+  global_daily_token_limit: number
   default_daily_turn_limit?: number
   ad_unit_id?: string
   ad_reward_turns?: number
@@ -36,6 +37,59 @@ export interface AdminConfig {
   wechat_app_id?: string
   wechat_app_secret_masked?: string
   wechat_has_secret?: boolean
+}
+
+export interface AdminUser {
+  id: string
+  username: string
+  nickname?: string | null
+  avatar_url?: string | null
+  auth_type: 'wechat' | 'password'
+  status: 'active' | 'disabled'
+  daily_turn_limit: number | null
+  effective_daily_limit: number
+  turns_today: number
+  ad_views_today: number
+  sessions_count: number
+  total_tokens: number
+  last_active_at: string | null
+  created_at: string
+}
+
+export interface AdminUserDetail {
+  user: AdminUser & {
+    streak_days?: number
+    saved_phrases_count?: number
+  }
+  quota: {
+    used_today: number
+    base_limit: number
+    bonus_today: number
+    total_limit: number
+    remaining: number
+    unlimited: boolean
+    ad_views_today: number
+    ad_daily_max_views: number
+  }
+  progress: Array<{
+    code: string
+    name: string
+    current_level: number
+    completed_slots: number
+    slots_per_level: number
+  }>
+  recent_sessions: Array<{
+    id: string
+    scenario_title: string
+    language: string
+    language_name: string
+    level: number
+    mode: string
+    status: string
+    user_turns: number
+    total_tokens: number
+    started_at: string
+  }>
 }
 
 export interface AdminUsage {
@@ -93,7 +147,11 @@ export interface AdminDashboard {
     llm_fallback: number
     llm_avg_latency_ms: number
     llm_success_rate: number
+    tts_total?: number
+    tts_success_rate?: number
+    tts_fallback?: number
   }
+  upstream?: AdminDashboard['upstream_today']
   languages: Array<{ code: string; name: string; sessions: number; turns: number }>
   top_users: Array<{
     id: string

@@ -13,8 +13,8 @@ from ..engines import build_voice_engine
 from ..engines.cascaded import CascadedEngine
 from ..levels import LANGUAGES, build_system_prompt, get_opening_line
 from ..providers.base import LLMProvider, TokenUsage
-from ..services.quota import get_user_quota, read_quota, touch_user_active
-from ..services.topic_bank import format_topic_for_roleplay, is_random_topic_request, pick_topic
+from ..services.quota import get_user_quota, is_global_token_budget_exceeded, read_quota, touch_user_active
+from ..services.topic_bank import format_topic_for_roleplay, get_topic_by_id, is_random_topic_request, pick_topic
 
 router = APIRouter(tags=["call"])
 
@@ -129,16 +129,17 @@ async def _update_session_topic(
     scenario_title: str,
     scenario_prompt: str,
     setup_stage: str,
+    topic_id: str | None = None,
 ) -> None:
     conn = await get_db()
     try:
         await conn.execute(
             """
             UPDATE sessions
-            SET scenario_title = ?, scenario_prompt = ?, setup_stage = ?
+            SET scenario_title = ?, scenario_prompt = ?, setup_stage = ?, topic_id = ?
             WHERE id = ?
             """,
-            (scenario_title, scenario_prompt, setup_stage, session_id),
+            (scenario_title, scenario_prompt, setup_stage, topic_id, session_id),
         )
         await conn.commit()
     finally:
@@ -256,6 +257,10 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     engine = build_voice_engine(cfg)
     setup_stage: str = session.get("setup_stage") or "active"
     scenario_title: str = session["scenario_title"]
+    topic_id = session["topic_id"]
+    bank_topic = get_topic_by_id(topic_id) if topic_id else None
+    if bank_topic:
+        _, scenario_prompt, _, preset_opening = format_topic_for_roleplay(bank_topic)
     system_prompt = build_system_prompt(
         language_code=session["language"],
         level=session["level"],
@@ -267,7 +272,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     ]
     next_turn_index = (turns[-1]["turn_index"] + 1) if turns else 0
 
-    pending_ai_opening = ""
+    pending_ai_opening = (preset_opening or "") if setup_stage == "confirm_topic" else ""
     offered_titles = {scenario_title}
 
     async def send_assistant_turn(text: str, tts_engine, *, opening: bool = False) -> None:
@@ -296,7 +301,9 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
         await websocket.send_json({"type": "state", "state": "idle"})
 
     # Send opening greeting on fresh session, or restore latest assistant sentence on reconnect
-    if not turns:
+    if bank_topic and setup_stage == "active" and preset_opening and not any(t["role"] == "assistant" for t in turns):
+        await send_assistant_turn(preset_opening, engine, opening=True)
+    elif not turns:
         if setup_stage == "ask_topic":
             await send_assistant_turn(TOPIC_ASK_OPENING_ZH, engine)
         else:
@@ -329,7 +336,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
 
     async def run_turn(audio_bytes: bytes | None, mime_type: str, text_input: str | None) -> None:
         nonlocal next_turn_index, setup_stage, scenario_title, scenario_prompt, system_prompt
-        nonlocal pending_ai_opening
+        nonlocal pending_ai_opening, topic_id
         user_turn_index: int | None = None
         assistant_turn_index: int | None = None
         reply_acc = ""
@@ -337,6 +344,11 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
         # Reload runtime config per turn so hot-swapped settings apply immediately
         try:
             live_cfg = await load_runtime_config()
+            if await is_global_token_budget_exceeded(live_cfg):
+                await websocket.send_json({"type": "error", "code": "GLOBAL_BUDGET_EXCEEDED",
+                                           "message": "今日系统对话额度已达上限，可先查看本次复盘"})
+                await websocket.send_json({"type": "state", "state": "idle"})
+                return
             quota = await get_user_quota(ws_user.id, live_cfg)
             if not quota["unlimited"] and quota["remaining"] <= 0:
                 return await send_exhausted(quota)
@@ -378,9 +390,11 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
 
                 confirmed = False
                 if topic:
+                    topic_id = topic["id"]
                     scenario_title, scenario_prompt, confirm_zh, pending_ai_opening = format_topic_for_roleplay(topic)
                 elif asking:
                     pending_ai_opening = ""
+                    topic_id = None
                     scenario_title, scenario_prompt, confirm_zh, usage = await _propose_topic(
                         live_engine.llm, user_text, session["language"], session["level"]
                     )
@@ -402,19 +416,20 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     )
                     if not confirmed or not pending_ai_opening:
                         pending_ai_opening = ""
+                        topic_id = None
                         scenario_title, scenario_prompt = new_title, new_prompt
 
                 if not confirmed:
                     offered_titles.add(scenario_title)
                     setup_stage = "confirm_topic"
-                    await _update_session_topic(session_id, scenario_title, scenario_prompt, setup_stage)
+                    await _update_session_topic(session_id, scenario_title, scenario_prompt, setup_stage, topic_id)
                     await websocket.send_json({"type": "session_meta", "scenario_title": scenario_title})
                     await send_assistant_turn(confirm_zh, live_engine)
                     return
 
                 # Confirmed -> transition to target-language roleplay immediately
                 setup_stage = "active"
-                await _update_session_topic(session_id, scenario_title, scenario_prompt, "active")
+                await _update_session_topic(session_id, scenario_title, scenario_prompt, "active", topic_id)
                 await websocket.send_json({"type": "session_meta", "scenario_title": scenario_title})
                 system_prompt = build_system_prompt(
                     language_code=session["language"],
@@ -549,6 +564,7 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                     if active_task and not active_task.done():
                         active_task.cancel()
                     pending_ai_opening = ""
+                    topic_id = None
                     setup_stage = "ask_topic"
                     await _update_session_topic(session_id, scenario_title, scenario_prompt, "ask_topic")
                     live_cfg = await load_runtime_config()

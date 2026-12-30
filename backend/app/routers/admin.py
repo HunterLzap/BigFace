@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import time
 import uuid
 from pathlib import Path
@@ -10,7 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from ..auth import check_admin_secret, hash_password, is_admin_auth_enabled, require_admin
+from ..auth import admin_authenticated, hash_password, is_admin_auth_enabled, require_admin, verify_admin_password
 from ..config import BASE_CONFIG
 from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..levels import LANGUAGES, SLOTS_PER_LEVEL
@@ -21,7 +22,7 @@ from ..providers.tts_mimo import MiMoTTSProvider
 from ..providers.tts_openai import OpenAICompatibleTTS
 from ..services.avatar import delete_avatar_file
 from ..services.quota import read_quota
-from ..services.stats import admin_dashboard, admin_users, get_token_usage_stats
+from ..services.stats import read_activity_stats, admin_dashboard, admin_users, get_token_usage_stats
 from ..services.topic_bank import get_topic_bank_summary
 
 router = APIRouter(tags=["admin"])
@@ -41,6 +42,7 @@ class UpdateAdminSettingsPayload(BaseModel):
     fallback_llm_api_key: str | None = None
     fallback_llm_model: str | None = None
     llm_max_concurrency: int | None = None
+    global_daily_token_limit: int | None = None
     default_daily_turn_limit: int | None = None
     ad_unit_id: str | None = None
     ad_reward_turns: int | None = None
@@ -90,25 +92,27 @@ class CreateUserPayload(BaseModel):
 
 @router.get("/api/admin/auth/status")
 async def admin_auth_status(request: Request) -> dict:
-    required = is_admin_auth_enabled()
-    if not required:
-        return {"required": False, "authenticated": True}
-    token = (
-        request.headers.get("X-Admin-Password")
-        or request.cookies.get("bigface_admin")
-        or request.query_params.get("admin_key")
-    )
-    return {"required": True, "authenticated": check_admin_secret(token)}
+    return {"required": is_admin_auth_enabled(), "authenticated": await admin_authenticated(request)}
 
 
 @router.post("/api/admin/auth/verify")
-async def admin_verify(payload: AdminVerifyPayload, response: Response) -> dict:
-    if not check_admin_secret(payload.password):
-        raise HTTPException(status_code=401, detail="管理口令不正确")
+async def admin_verify(payload: AdminVerifyPayload, request: Request, response: Response) -> dict:
+    verify_admin_password(request, payload.password)
+    token = secrets.token_urlsafe(32)
+    conn = await get_db()
+    try:
+        await conn.execute("DELETE FROM admin_sessions WHERE expires_at <= datetime('now')")
+        await conn.execute("INSERT INTO admin_sessions(token, expires_at) VALUES (?, datetime('now','+14 days'))",
+                           (token,))
+        await conn.commit()
+    finally:
+        await conn.close()
     response.set_cookie(
         key="bigface_admin",
-        value=payload.password.strip(),
+        value=token,
         httponly=True,
+        secure=request.url.scheme == "https"
+        or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https",
         samesite="lax",
         max_age=60 * 60 * 24 * 14,
     )
@@ -116,7 +120,15 @@ async def admin_verify(payload: AdminVerifyPayload, response: Response) -> dict:
 
 
 @router.post("/api/admin/auth/logout")
-async def admin_logout(response: Response) -> dict:
+async def admin_logout(request: Request, response: Response) -> dict:
+    token = request.cookies.get("bigface_admin")
+    if token:
+        conn = await get_db()
+        try:
+            await conn.execute("DELETE FROM admin_sessions WHERE token = ?", (token,))
+            await conn.commit()
+        finally:
+            await conn.close()
     response.delete_cookie("bigface_admin")
     return {"ok": True}
 
@@ -522,6 +534,7 @@ async def delete_user_account(user_id: str) -> dict:
         row = await cur.fetchone()
         if row:
             old_avatar_url = row["avatar_url"]
+        await conn.execute("DELETE FROM saved_phrases WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM scenarios WHERE user_id = ? AND is_preset = 0", (user_id,))
         await conn.execute("DELETE FROM drill_mistakes WHERE user_id = ?", (user_id,))
@@ -568,6 +581,7 @@ async def get_admin_user_detail(user_id: str) -> dict:
         if not user_result["items"]:
             raise HTTPException(status_code=404, detail="用户不存在")
         user_info = user_result["items"][0]
+        user_info.update(await read_activity_stats(conn, user_id))
         quota = await read_quota(conn, user_id, cfg)
 
         pcur = await conn.execute(

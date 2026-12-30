@@ -11,7 +11,10 @@ Page({
     currentLevels: [],
     progress: { current_level: 1, completed_slots: 0, slots_per_level: 3, exam_ready: false },
     selectedLevel: 1,
-    stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
+    featuredTopics: [],
+    todayTurns: 0,
+    streakDays: 0,
+    dailyGoal: 5,
     practiceMode: 'ai',
     starting: false,
     ...quotaState(null),
@@ -69,7 +72,8 @@ Page({
       selectedLevel: 1,
       progress,
       languages: this.data.languages.map(lang => ({ ...lang, progress })),
-      stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
+      todayTurns: 0,
+      streakDays: 0,
     })
   },
 
@@ -111,8 +115,27 @@ Page({
       currentLevels: activeLang ? activeLang.levels : [],
       progress,
       selectedLevel: nextLevel || 1,
-      stats: authenticated ? data.stats : this.data.stats,
+      todayTurns: authenticated ? data.today_turns || 0 : 0,
+      streakDays: authenticated ? data.streak_days || 0 : 0,
+      dailyGoal: data.daily_goal_turns || 5,
     })
+    this.loadFeatured()
+  },
+
+  async loadFeatured() {
+    const { language, selectedLevel } = this.data
+    const key = language + ':' + selectedLevel
+    if (key !== this.featuredKey) this.setData({ featuredTopics: [] })
+    this.featuredKey = key
+    const result = await api.getFeaturedTopics(language, selectedLevel).catch(() => null)
+    if (key === this.featuredKey) this.setData({ featuredTopics: result && result.topics || [] })
+  },
+
+  startTopic(e) {
+    const topicId = e.currentTarget.dataset.id
+    const { selectedLevel, starting } = this.data
+    const launch = () => this._launchSession(selectedLevel, 'practice', topicId)
+    if (topicId && !starting && this.requireLogin(launch)) return launch()
   },
 
   openLogin() {
@@ -147,7 +170,7 @@ Page({
       const action = this.pendingAction
       this.pendingAction = null
       this.setData({ loginOpen: false })
-      if (action) action()
+      if (action) await action()
     } catch (err) {
       if (err && err.code === 'FORBIDDEN') return this.handleForbidden(err)
       const msg = err && err.message && !err.errMsg ? err.message : '微信登录失败，请稍后重试'
@@ -177,6 +200,7 @@ Page({
     const lv = Number(e.currentTarget.dataset.level)
     if (lv > this.data.progress.current_level) return
     this.setData({ selectedLevel: lv, levelDrawerOpen: false })
+    return this.loadFeatured()
   },
 
   setMode(e) {
@@ -201,13 +225,14 @@ Page({
     await this._launchSession(lv, 'exam')
   },
 
-  async _launchSession(level, mode) {
+  async _launchSession(level, mode, topicId) {
     this.setData({ starting: true })
     try {
       const session = await api.createSession({
         language: this.data.language,
         level,
         scenario_id: null,
+        ...(topicId ? { topic_id: topicId } : {}),
         mode,
       })
       const q = `session_id=${session.session_id}&title=${encodeURIComponent(session.scenario_title)}&level=${session.level}&mode=${session.mode}&language=${session.language}`
@@ -215,9 +240,9 @@ Page({
     } catch (err) {
       if (err && err.code === 'UNAUTHORIZED') {
         this.resetGuest()
-        this.requireLogin(() => this._launchSession(level, mode))
+        this.requireLogin(() => this._launchSession(level, mode, topicId))
       } else if (err && err.code === 'QUOTA_EXCEEDED') {
-        this.pendingQuotaAction = () => this._launchSession(level, mode)
+        this.pendingQuotaAction = () => this._launchSession(level, mode, topicId)
         this.setData({ ...quotaState(err.quota || this.data.quota), quotaOpen: true })
       } else if (err && err.code === 'FORBIDDEN') {
         this.handleForbidden(err)

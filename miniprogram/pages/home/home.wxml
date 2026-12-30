@@ -15,14 +15,11 @@
     </view>
 
     <!-- Single minimal stats line -->
-    <view wx:if="{{authenticated}}" class="stats-line" bindtap="goHistory">
-      <text>连续 {{stats.streak_days}} 天</text>
-      <text class="dot">·</text>
-      <text>今日 {{stats.today_sentences}} 句</text>
-      <text class="dot">·</text>
-      <text>新学 {{stats.learned_sentences}} 句</text>
+    <view wx:if="{{authenticated && (todayTurns || streakDays)}}" class="stats-line" bindtap="goHistory">
+      <text wx:if="{{todayTurns}}">今日 {{todayTurns}}/{{dailyGoal}} 轮</text>
+      <text wx:if="{{todayTurns && streakDays}}" class="dot">·</text>
+      <text wx:if="{{streakDays}}">连续 {{streakDays}} 天</text>
     </view>
-    <view wx:else class="stats-line" bindtap="openLogin">登录后保存学习进度</view>
   </view>
 
   <!-- Center Minimal Focus -->
@@ -50,7 +47,16 @@
     </view>
 
     <view class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="onStart">
-      {{starting ? '接通中...' : (practiceMode === 'drill' ? '开始快练' : '开始对话')}}
+      {{starting ? '接通中...' : (practiceMode === 'drill' ? '开始快练' : '开始开口练习')}}
+    </view>
+    <view wx:if="{{featuredTopics.length}}" class="featured">
+      精选场景
+      <scroll-view scroll-x class="topics">
+        <view wx:for="{{featuredTopics}}" wx:key="id" class="topic" data-id="{{item.id}}" bindtap="startTopic">
+          <text>{{item.title}}</text>
+          <text class="role">{{item.who}}</text>
+        </view>
+      </scroll-view>
     </view>
   </view>
 

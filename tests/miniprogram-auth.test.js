@@ -23,6 +23,8 @@ global.wx = {
   showToast: ({ title }) => notices.push(title),
   reLaunch: ({ url }) => redirects.push(url),
   navigateTo: ({ url }) => redirects.push(url),
+  redirectTo: ({ url }) => redirects.push(url),
+  setNavigationBarTitle() {},
   switchTab: ({ url }) => switchedTabs.push(url),
   connectSocket: () => ({
     onOpen() {}, onMessage(callback) { this.receive = callback }, onError() {},
@@ -30,7 +32,7 @@ global.wx = {
   }),
 }
 
-for (const name of ['home', 'call', 'history', 'review', 'drill', 'profile']) {
+for (const name of ['home', 'call', 'history', 'review', 'drill', 'profile', 'phrases']) {
   global.Page = definition => { pages[name] = definition }
   require(`../miniprogram/pages/${name}/${name}`)
 }
@@ -391,6 +393,9 @@ test('首页跳记录和我的页使用 switchTab，并同步我的页选中的�
 
   api.saveSelectedLanguage('ja')
   wx.request = ({ url, success }) => {
+    if (url.endsWith('/api/topics/featured?language=ja&level=3&limit=6')) {
+      return success({ statusCode: 200, data: { topics: [] } })
+    }
     if (url.endsWith('/api/auth/status')) {
       return success({ statusCode: 200, data: { authenticated: true, user: { id: 'u1', username: 'wx_1', nickname: '', avatar_url: '/api/avatars/u1.png' } } })
     }
@@ -543,6 +548,12 @@ test('我的页完整流程：微信一键登录、选头像上传、改昵称�
 test('静态检查：tabBar 配置、6 张 81x81 PNG 图标、禁止对 tab 页误用 navigateTo 与零技术黑话', () => {
   const miniRoot = path.join(__dirname, '..', 'miniprogram')
   const appJson = JSON.parse(fs.readFileSync(path.join(miniRoot, 'app.json'), 'utf8'))
+  assert.deepEqual([...appJson.pages].sort(), Object.keys(pages).map(name => `pages/${name}/${name}`).sort())
+  for (const route of appJson.pages) {
+    for (const ext of ['js', 'json', 'wxml', 'wxss']) {
+      assert.ok(fs.existsSync(path.join(miniRoot, route + '.' + ext)), route + '.' + ext)
+    }
+  }
 
   // 1) tabBar 3 个页面完整且都在 pages 列表内
   assert.ok(appJson.tabBar && Array.isArray(appJson.tabBar.list))
@@ -596,9 +607,238 @@ test('静态检查：tabBar 配置、6 张 81x81 PNG 图标、禁止对 tab 页�
   }
 
   // 3) 遍历全部 WXML 确认不暴露底层技术术语
-  const forbiddenTerms = /\b(openid|adUnitId|errMsg|token|ticket|401|403)\b/i
+  const forbiddenTerms = /\b(openid|adUnitId|errMsg|token|ticket|llm|asr|tts|ws|401|403|503|topic_id|stuck_lines)\b/i
   for (const wxmlFile of walk(miniRoot, '.wxml')) {
     const content = fs.readFileSync(wxmlFile, 'utf8')
     assert.ok(!forbiddenTerms.test(content), `${path.relative(miniRoot, wxmlFile)} 包含禁止暴露的技术术语`)
   }
 })
+
+const tap = dataset => ({ currentTarget: { dataset } })
+
+test('我的表达本入口先登录再跳转，同步连续练习天数和收藏数', async t => {
+  api.saveAuth('', '')
+  const profile = page('profile')
+  t.mock.method(api, 'wechatLogin', async () => ({ token: 'new', user: { id: 'u' } }))
+  t.mock.method(api, 'getHome', async () => ({
+    streak_days: 4, saved_phrases_count: 12, stats: { streak_days: 0 },
+  }))
+  t.mock.method(api, 'listVoices', async () => ({ voices: [] }))
+  await profile.openPhrases()
+  assert.equal(profile.data.stats.streak_days, 4)
+  assert.equal(profile.data.savedCount, 12)
+  assert.deepEqual(redirects, ['/pages/phrases/phrases'])
+})
+
+test('250 条表达按 offset 分页，筛选包含第二页语种', async () => {
+  const items = Array.from({ length: 250 }, (_, id) => ({ id, language: id === 249 ? 'ja' : 'en' }))
+  const calls = []
+  wx.request = ({ url, success }) => {
+    const query = new URL(url).searchParams
+    const limit = Number(query.get('limit'))
+    const offset = Number(query.get('offset'))
+    calls.push([limit, offset])
+    if (limit > 200) return success({ statusCode: 422 })
+    success({ statusCode: 200, data: { items: items.slice(offset, offset + limit), total: items.length } })
+  }
+  const book = page('phrases')
+  await book.onLoad()
+  assert.deepEqual(calls, [[200, 0], [200, 200]])
+  assert.deepEqual(book.data.items, items)
+  book.filterLanguage(tap({ code: 'ja' }))
+  assert.deepEqual(book.data.items, [items[249]])
+})
+
+test('复盘收藏被拒绝时提示后端文案并返回首页', async () => {
+  const review = page('review')
+  review.setData({ turns: [{ correction: { better: 'Which way?' } }] })
+  wx.request = ({ success }) => success({ statusCode: 403, data: { detail: '当前账号无法收藏' } })
+  await review.savePhrase(tap({ index: 0 }))
+  assert.deepEqual(notices, ['当前账号无法收藏'])
+  assert.deepEqual(redirects, ['/pages/home/home'])
+  assert.equal(review.data.turns[0].saving, false)
+})
+
+test('精选场景按语种等级刷新，游客登录续接和登录直达均指定原场景', async () => {
+  api.saveAuth('', '')
+  const home = page('home')
+  const requests = []
+  const sessions = []
+  wx.request = ({ url, data, success }) => {
+    const ok = data => success({ statusCode: 200, data })
+    if (url.includes('/topics/featured')) {
+      requests.push(url.split('?')[1])
+      return ok({ topics: [{ id: 'coffee', title: '点咖啡', who: '店员' }] })
+    }
+    if (url.endsWith('/auth/wechat')) return ok({ token: 'new', user: { id: 'u' } })
+    if (url.includes('/home?')) return ok({
+      language: url.split('=')[1], guest: !api.getToken(), streak_days: 2, today_turns: 3, daily_goal_turns: 5,
+      languages: ['en', 'ja'].map(code => ({ code, progress: { current_level: 2 } })),
+    })
+    sessions.push(data)
+    return ok({ ...data, session_id: 's', scenario_title: '点咖啡' })
+  }
+  await home.loadHome('en')
+  await home.startTopic(tap({ id: 'coffee' }))
+  assert.equal(home.data.loginOpen, true)
+  assert.equal(sessions.length, 0)
+  await home.onWechatLogin()
+  assert.equal(home.data.featuredTopics[0].id, 'coffee')
+  assert.deepEqual([home.data.todayTurns, home.data.dailyGoal, home.data.streakDays], [3, 5, 2])
+  await home.onLangPickerChange({ detail: { value: 1 } })
+  await home.selectLevel(tap({ level: 1 }))
+  await home.startTopic(tap({ id: 'tea' }))
+  assert.deepEqual(requests.slice(-2), ['language=ja&level=2&limit=6', 'language=ja&level=1&limit=6'])
+  assert.deepEqual(sessions.map(s => [s.language, s.level, s.topic_id]), [['en', 1, 'coffee'], ['ja', 1, 'tea']])
+  assert.equal(redirects.filter(url => url.startsWith('/pages/call/call?')).length, 2)
+})
+
+function connectedCall() {
+  const call = page('call')
+  call.setData({ sessionId: 's', lastTurnIndex: 0 })
+  call.player = { beginNewReply() {}, stop() {} }
+  call._connectSocket()
+  call.receive = event => call.socketTask.receive({ data: JSON.stringify(event) })
+  return call
+}
+
+test('原文即时回显，回复及新录音清空原文，慢放只在可重听时触发', () => {
+  const call = connectedCall()
+  const rates = []
+  call.player.replayLast = rate => { rates.push(rate); return true }
+  call.receive({ type: 'user_transcript', text: 'Hi' })
+  assert.equal(call.data.userTranscript, 'Hi')
+  call.receive({ type: 'assistant_turn_start', text: 'Hello', turn_index: 1 })
+  assert.equal(call.data.userTranscript, '')
+  call.onSlowReplay()
+  call.setData({ phase: 'idle' })
+  call.onSlowReplay()
+  assert.equal(call.data.replayHint, '0.8x')
+  call.receive({ type: 'user_transcript', text: 'Again' })
+  call.recorder = { start() {}, stop() {} }
+  call._startActualRecord()
+  assert.equal(call.data.userTranscript, '')
+  call.onSlowReplay()
+  assert.deepEqual(rates, [0.8])
+  call.player.dispose = () => {}
+  call.onUnload()
+})
+
+test('救场句跨轮缓存，主动换建议和空题库才请求智能提示', async t => {
+  const call = connectedCall()
+  const lines = [{ text: 'Hi', zh: '你好' }, { text: 'Bye', zh: '再见' }]
+  const lookup = t.mock.method(api, 'getStuckLines', async () => ({ stuck_lines: lines }))
+  const hints = t.mock.method(api, 'getTurnHints', async () => ({ hints: [{ text: 'Hello' }] }))
+  await call.toggleHints()
+  assert.deepEqual(call.data.hints, lines)
+  assert.equal(hints.mock.callCount(), 0)
+  await call.changeHints()
+  assert.equal(call.data.hints[0].text, 'Hello')
+  call.receive({ type: 'assistant_turn_start', turn_index: 2 })
+  await call.toggleHints()
+  assert.equal(lookup.mock.callCount(), 1)
+  assert.equal(hints.mock.callCount(), 1)
+  call.receive({ type: 'session_meta', topic_id: 'other' })
+  lookup.mock.mockImplementation(async () => ({ stuck_lines: [] }))
+  await call.toggleHints()
+  assert.equal(lookup.mock.callCount(), 2)
+  assert.deepEqual(hints.mock.calls[1].arguments, ['s', 2])
+  assert.equal(call.data.showingLines, false)
+})
+
+test('换话题后丢弃上一话题迟到的救场句', async t => {
+  const call = connectedCall()
+  let resolve
+  t.mock.method(api, 'getStuckLines', () => new Promise(done => { resolve = done }))
+  const pending = call.toggleHints()
+  call.receive({ type: 'session_meta', topic_id: 'next' })
+  resolve({ stuck_lines: [{ text: 'old' }] })
+  await pending
+  assert.deepEqual(call.data.hints, [])
+  assert.equal(call.data.loadingHints, false)
+})
+
+test('全站上限保留中文提示与登录状态，仍可挂断看复盘', async () => {
+  const detail = { code: 'GLOBAL_BUDGET_EXCEEDED', message: '今日服务已达上限' }
+  wx.request = ({ success }) => success({ statusCode: 503, data: { detail } })
+  await assert.rejects(api.createSession({}), detail)
+  const call = connectedCall()
+  call.receive({ type: 'error', ...detail })
+  assert.equal(call.data.errorMsg, detail.message)
+  assert.equal(call.data.budgetBlocked, true)
+  assert.equal(api.getToken(), 'old')
+  call.onHangUp()
+  assert.deepEqual(redirects, ['/pages/review/review?session_id=s'])
+})
+
+test('复盘收藏防连点与重复提交，练习及考核分享都回首页', async t => {
+  const review = page('review')
+  t.mock.method(api, 'getSession', async () => ({
+    session: { language: 'en', scenario_title: '问路', review: {} },
+    turns: [{ role: 'user', transcript: 'Where?', correction: { better: 'Which way?', reason_zh: '问方向' } }],
+  }))
+  await review.onLoad({ session_id: 's' })
+  const save = t.mock.method(api, 'savePhrase', async () => ({ already_saved: true }))
+  const click = () => review.savePhrase(tap({ index: 0 }))
+  await Promise.all([click(), click()])
+  await click()
+  assert.equal(save.mock.callCount(), 1)
+  assert.deepEqual(save.mock.calls[0].arguments[0], {
+    language: 'en', original: 'Where?', better_expression: 'Which way?', note: '问方向', source_session_id: 's',
+  })
+  assert.equal(review.data.turns[0].saved, true)
+  assert.match(review.onShareAppMessage().title, /问路/)
+  review.setData({ review: { exam: { passed: true, overall_score: 92 } } })
+  assert.match(review.onShareAppMessage().title, /通过.*92/)
+  assert.equal(review.onShareAppMessage().path, '/pages/home/home')
+})
+
+test('表达本筛选、鉴权播放、确认删除及卸载销毁', async () => {
+  const book = page('phrases')
+  const calls = []
+  wx.request = ({ url, method, success }) => {
+    calls.push([method, url.slice(API_BASE.length)])
+    success({ statusCode: 200, data: { items: [{ id: 'a', language: 'ja' }, { id: 'b', language: 'en' }] } })
+  }
+  await book.onLoad()
+  assert.equal(book.data.languages.length, 2)
+  book.filterLanguage(tap({ code: 'ja' }))
+  assert.deepEqual(book.data.items.map(item => item.id), ['a'])
+  let destroyed = 0
+  let played
+  let auth
+  wx.downloadFile = ({ header, success }) => {
+    auth = header
+    success({ statusCode: 200, tempFilePath: 'wxfile://audio' })
+  }
+  wx.createInnerAudioContext = () => ({
+    onError() {}, onEnded() {}, play() { played = this.src }, destroy() { destroyed++ },
+  })
+  await book.playPhrase(tap({ id: 'a' }))
+  assert.deepEqual(auth, { 'X-User-Token': 'old' })
+  assert.equal(played, 'wxfile://audio')
+  wx.showModal = ({ success }) => success({ confirm: false })
+  await book.deletePhrase(tap({ id: 'a' }))
+  assert.equal(calls.length, 1)
+  wx.showModal = ({ success }) => success({ confirm: true })
+  await book.deletePhrase(tap({ id: 'a' }))
+  assert.deepEqual(calls, [['GET', '/api/phrases?language=&limit=200&offset=0'], ['DELETE', '/api/phrases/a']])
+  assert.equal(book.data.language, '')
+  assert.equal(book.data.items[0].id, 'b')
+  await book.playPhrase(tap({ id: 'b' }))
+  book.onUnload()
+  assert.equal(destroyed, 2)
+})
+
+for (const statusCode of [401, 403]) {
+  test(`表达本列表、下载及删除遇到 ${statusCode} 清理登录态并回首页`, async () => {
+    wx.request = wx.downloadFile = ({ success }) => success({ statusCode })
+    wx.showModal = ({ success }) => success({ confirm: true })
+    for (const method of ['onLoad', 'playPhrase', 'deletePhrase']) {
+      api.saveAuth('old', 'learner')
+      await page('phrases')[method](tap({ id: 'a' }))
+      assert.equal(api.getToken(), '')
+      assert.equal(redirects.pop(), '/pages/home/home')
+    }
+  })
+}

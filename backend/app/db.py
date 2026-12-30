@@ -84,6 +84,25 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    token TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_phrases (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en',
+    original TEXT NOT NULL DEFAULT '',
+    better_expression TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    source_session_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, language, better_expression)
+);
+CREATE INDEX IF NOT EXISTS idx_saved_phrases_user_created ON saved_phrases(user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS user_sessions (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -151,6 +170,14 @@ CREATE TABLE IF NOT EXISTS api_logs (
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
+-- api_logs stores local wall time. Expose the same calls in UTC without double logging.
+CREATE VIEW IF NOT EXISTS upstream_call_logs AS
+SELECT id, kind AS service, model AS provider, status, detail AS error_message,
+       prompt_tokens AS tokens_in, completion_tokens AS tokens_out,
+       created_at AS local_created_at, datetime(created_at,'utc') AS created_at
+FROM api_logs;
+
+CREATE INDEX IF NOT EXISTS idx_api_logs_time ON api_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_api_logs_created ON api_logs(id DESC);
 """
 
@@ -215,6 +242,7 @@ async def init_db(db_path: str | None = None) -> None:
         await _safe_add_column(conn, "sessions", "user_id TEXT NOT NULL DEFAULT 'default'")
         await _safe_add_column(conn, "sessions", "setup_stage TEXT NOT NULL DEFAULT 'active'")
         await _safe_add_column(conn, "sessions", "scenario_prompt TEXT")
+        await _safe_add_column(conn, "sessions", "topic_id TEXT")
         await _safe_add_column(conn, "drill_mistakes", "user_id TEXT NOT NULL DEFAULT 'default'")
 
         await _safe_add_column(conn, "users", "status TEXT NOT NULL DEFAULT 'active'")

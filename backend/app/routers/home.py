@@ -4,12 +4,13 @@ import secrets
 import uuid
 
 import edge_tts
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..auth import AuthUser, get_current_user, get_optional_user, serialize_user
 from ..db import ensure_user_progress, get_db, load_runtime_config
+from ..engines import build_voice_engine
 from ..levels import LANGUAGES, LEVELS, SLOTS_PER_LEVEL
 from ..services.avatar import (
     AVATAR_FILENAME_RE,
@@ -21,7 +22,7 @@ from ..services.avatar import (
     is_owned_avatar_url,
 )
 from ..services.quota import claim_ad_ticket, get_user_quota, prepare_ad_ticket, touch_user_active
-from ..services.stats import get_summary_stats
+from ..services.stats import get_summary_stats, read_activity_stats
 
 router = APIRouter(prefix="/api", tags=["home"])
 
@@ -56,6 +57,7 @@ class UpdateProfilePayload(BaseModel):
 async def get_home(language: str = "en", user: AuthUser | None = Depends(get_optional_user)) -> dict:
     lang_code = language if language in LANGUAGES else "en"
     quota = None
+    activity = {"streak_days": 0, "saved_phrases_count": 0}
     if user is None:
         progress_map = {}
         scenarios = []
@@ -63,7 +65,7 @@ async def get_home(language: str = "en", user: AuthUser | None = Depends(get_opt
     else:
         await touch_user_active(user.id)
         quota = await get_user_quota(user.id)
-        progress_map, scenarios = await _load_user_home(user.id, lang_code)
+        progress_map, scenarios, activity = await _load_user_home(user.id, lang_code)
         stats = await get_summary_stats(user_id=user.id)
 
     initial = {"current_level": 1, "completed_slots": 0, "slots_per_level": SLOTS_PER_LEVEL, "exam_ready": False}
@@ -88,6 +90,9 @@ async def get_home(language: str = "en", user: AuthUser | None = Depends(get_opt
         )
 
     return {
+        **activity,
+        "today_turns": quota["used_today"] if quota else 0,
+        "daily_goal_turns": 5,
         "quota": quota,
         "guest": user is None,
         "user": serialize_user(user) if user else None,
@@ -99,7 +104,7 @@ async def get_home(language: str = "en", user: AuthUser | None = Depends(get_opt
     }
 
 
-async def _load_user_home(user_id: str, lang_code: str) -> tuple[dict, list]:
+async def _load_user_home(user_id: str, lang_code: str) -> tuple[dict, list, dict]:
     conn = await get_db()
     try:
         await ensure_user_progress(conn, user_id)
@@ -128,9 +133,10 @@ async def _load_user_home(user_id: str, lang_code: str) -> tuple[dict, list]:
             (lang_code, user_id),
         )
         scenarios = [dict(r) for r in await scur.fetchall()]
+        activity = await read_activity_stats(conn, user_id)
     finally:
         await conn.close()
-    return progress_map, scenarios
+    return progress_map, scenarios, activity
 
 
 @router.post("/scenarios")
@@ -339,3 +345,88 @@ async def get_avatar_file(filename: str) -> FileResponse:
         media_type=AVATAR_MEDIA_TYPES[match.group(1)],
         headers={"Cache-Control": "public, max-age=604800"},
     )
+
+
+class SavePhrasePayload(BaseModel):
+    language: str = "en"
+    original: str = Field("", max_length=300)
+    better_expression: str = Field(max_length=300)
+    note: str = Field("", max_length=200)
+    source_session_id: str | None = None
+
+
+@router.get("/phrases")
+async def list_phrases(language: str = "", limit: int = Query(50, ge=1, le=200),
+                       offset: int = Query(0, ge=0),
+                       user: AuthUser = Depends(get_current_user)) -> dict:
+    conn = await get_db()
+    try:
+        where = "WHERE user_id = ? AND (? = '' OR language = ?)"
+        args = (user.id, language, language)
+        total = await conn.execute_fetchall(f"SELECT COUNT(*) FROM saved_phrases {where}", args)
+        rows = await conn.execute_fetchall(
+            f"SELECT * FROM saved_phrases {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            (*args, limit, offset),
+        )
+        return {"items": [dict(row) for row in rows], "total": total[0][0]}
+    finally:
+        await conn.close()
+
+
+@router.post("/phrases")
+async def save_phrase(payload: SavePhrasePayload, user: AuthUser = Depends(get_current_user)) -> dict:
+    better = payload.better_expression.strip()
+    if not better:
+        raise HTTPException(400, "表达不能为空")
+    source = payload.source_session_id or None
+    conn = await get_db()
+    try:
+        await conn.execute("BEGIN IMMEDIATE")
+        if source and not await conn.execute_fetchall(
+            "SELECT 1 FROM sessions WHERE id = ? AND user_id = ?", (source, user.id)
+        ):
+            raise HTTPException(404, "会话不存在")
+        cursor = await conn.execute("""
+            INSERT OR IGNORE INTO saved_phrases
+                (id, user_id, language, original, better_expression, note, source_session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (uuid.uuid4().hex, user.id, payload.language, payload.original, better, payload.note, source))
+        rows = await conn.execute_fetchall(
+            "SELECT * FROM saved_phrases WHERE user_id = ? AND language = ? AND better_expression = ?",
+            (user.id, payload.language, better),
+        )
+        await conn.commit()
+        return {"item": dict(rows[0]), "already_saved": cursor.rowcount == 0}
+    finally:
+        await conn.close()
+
+
+@router.delete("/phrases/{phrase_id}")
+async def delete_phrase(phrase_id: str, user: AuthUser = Depends(get_current_user)) -> dict:
+    conn = await get_db()
+    try:
+        cursor = await conn.execute("DELETE FROM saved_phrases WHERE id = ? AND user_id = ?", (phrase_id, user.id))
+        if not cursor.rowcount:
+            raise HTTPException(404, "表达不存在")
+        await conn.commit()
+        return {"ok": True}
+    finally:
+        await conn.close()
+
+
+@router.get("/phrases/{phrase_id}/audio")
+async def phrase_audio(phrase_id: str, user: AuthUser = Depends(get_current_user)) -> Response:
+    conn = await get_db()
+    try:
+        rows = await conn.execute_fetchall(
+            "SELECT language, better_expression FROM saved_phrases WHERE id = ? AND user_id = ?", (phrase_id, user.id)
+        )
+        if not rows:
+            raise HTTPException(404, "表达不存在")
+    finally:
+        await conn.close()
+    cfg = await load_runtime_config()
+    audio = await build_voice_engine(cfg).synthesize_opening(
+        opening_text=rows[0]["better_expression"], language=rows[0]["language"], level=1, voice_override=cfg.tts_voice,
+    )
+    return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "private, no-store"})
