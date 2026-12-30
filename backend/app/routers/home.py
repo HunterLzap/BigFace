@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+import secrets
 import uuid
 
 import edge_tts
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from ..auth import AuthUser, get_current_user, get_optional_user
+from ..auth import AuthUser, get_current_user, get_optional_user, serialize_user
 from ..db import ensure_user_progress, get_db, load_runtime_config
 from ..levels import LANGUAGES, LEVELS, SLOTS_PER_LEVEL
+from ..services.avatar import (
+    AVATAR_FILENAME_RE,
+    AVATAR_MEDIA_TYPES,
+    MAX_AVATAR_BYTES,
+    delete_avatar_file,
+    detect_image_ext,
+    get_avatars_dir,
+    is_owned_avatar_url,
+)
 from ..services.quota import claim_ad_ticket, get_user_quota, prepare_ad_ticket, touch_user_active
 from ..services.stats import get_summary_stats
 
@@ -34,6 +45,11 @@ class CreateScenarioPayload(BaseModel):
     language: str = "en"
     level: int = 1
     system_prompt: str = ""
+
+
+class UpdateProfilePayload(BaseModel):
+    nickname: str | None = None
+    avatar_url: str | None = None
 
 
 @router.get("/home")
@@ -74,6 +90,7 @@ async def get_home(language: str = "en", user: AuthUser | None = Depends(get_opt
     return {
         "quota": quota,
         "guest": user is None,
+        "user": serialize_user(user) if user else None,
         "language": lang_code,
         "languages": lang_list,
         "progress": progress_map.get(lang_code, initial),
@@ -198,3 +215,127 @@ async def list_learner_voices(
                 voices.append({"id": v, "label": v})
 
     return {"provider": provider, "voices": voices}
+
+
+@router.patch("/user/profile")
+async def update_user_profile(
+    payload: UpdateProfilePayload,
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
+    columns: list[str] = []
+    values: list[str | None] = []
+    new_nickname = user.nickname
+    new_avatar_url = user.avatar_url
+
+    if payload.nickname is not None:
+        val = payload.nickname.strip()
+        if len(val) > 24:
+            raise HTTPException(status_code=400, detail="昵称不能超过 24 个字")
+        new_nickname = val or None
+        columns.append("nickname = ?")
+        values.append(new_nickname)
+
+    if payload.avatar_url is not None:
+        val = payload.avatar_url.strip()
+        if val and not is_owned_avatar_url(val, user.id):
+            raise HTTPException(status_code=400, detail="头像地址无效")
+        new_avatar_url = val or None
+        columns.append("avatar_url = ?")
+        values.append(new_avatar_url)
+
+    old_avatar_to_delete: str | None = None
+    if columns:
+        conn = await get_db()
+        try:
+            if payload.avatar_url is not None and not new_avatar_url:
+                cur = await conn.execute("SELECT avatar_url FROM users WHERE id = ?", (user.id,))
+                row = await cur.fetchone()
+                if row:
+                    old_avatar_to_delete = row["avatar_url"]
+            await conn.execute(
+                f"UPDATE users SET {', '.join(columns)} WHERE id = ?",
+                (*values, user.id),
+            )
+            await conn.commit()
+        finally:
+            await conn.close()
+        if old_avatar_to_delete:
+            delete_avatar_file(old_avatar_to_delete, owner_user_id=user.id)
+
+    return {
+        "ok": True,
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "nickname": new_nickname,
+            "avatar_url": new_avatar_url,
+        },
+    }
+
+
+@router.post("/user/avatar")
+async def upload_user_avatar(
+    file: UploadFile = File(...),
+    user: AuthUser = Depends(get_current_user),
+) -> dict:
+    data = await file.read(MAX_AVATAR_BYTES + 1)
+    if len(data) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=413, detail="头像图片不能超过 2MB")
+
+    ext = detect_image_ext(data)
+    if not ext:
+        raise HTTPException(status_code=400, detail="仅支持 PNG、JPG 或 WebP 图片")
+
+    avatars_dir = get_avatars_dir()
+    avatars_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{user.id}_{secrets.token_hex(4)}.{ext}"
+    dest = avatars_dir / filename
+    dest.write_bytes(data)
+    avatar_url = f"/api/avatars/{filename}"
+
+    old_avatar_url = user.avatar_url
+    conn = await get_db()
+    try:
+        cur = await conn.execute("SELECT avatar_url FROM users WHERE id = ?", (user.id,))
+        row = await cur.fetchone()
+        if row:
+            old_avatar_url = row["avatar_url"]
+        await conn.execute(
+            "UPDATE users SET avatar_url = ? WHERE id = ?",
+            (avatar_url, user.id),
+        )
+        await conn.commit()
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    finally:
+        await conn.close()
+
+    if old_avatar_url and old_avatar_url != avatar_url:
+        delete_avatar_file(old_avatar_url, owner_user_id=user.id)
+
+    return {
+        "ok": True,
+        "avatar_url": avatar_url,
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "nickname": user.nickname,
+            "avatar_url": avatar_url,
+        },
+    }
+
+
+@router.get("/avatars/{filename}")
+async def get_avatar_file(filename: str) -> FileResponse:
+    match = AVATAR_FILENAME_RE.fullmatch(filename)
+    if not match:
+        raise HTTPException(status_code=404, detail="头像不存在")
+    path = get_avatars_dir() / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="头像不存在")
+    return FileResponse(
+        path,
+        media_type=AVATAR_MEDIA_TYPES[match.group(1)],
+        headers={"Cache-Control": "public, max-age=604800"},
+    )

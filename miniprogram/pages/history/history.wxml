@@ -1,50 +1,66 @@
 <view class="wrap">
-  <view class="tabs">
-    <view class="tab {{tab === 'sessions' ? 'tab-active' : ''}}" data-tab="sessions" bindtap="setTab">记录</view>
-    <view class="tab {{tab === 'expressions' ? 'tab-active' : ''}}" data-tab="expressions" bindtap="setTab">新学表达</view>
-  </view>
+  <view wx:if="{{loading && !authenticated}}" class="empty">加载中...</view>
 
-  <view wx:if="{{loading}}" class="empty">加载中...</view>
-
-  <view wx:elif="{{tab === 'sessions'}}">
-    <view wx:if="{{!timelineGroups.length}}" class="empty">还没有对话记录</view>
-    <view wx:for="{{timelineGroups}}" wx:key="dateKey" class="day-group">
-      <text class="day-label">{{item.dateLabel}}</text>
-      <view class="timeline-list">
-        <view
-          wx:for="{{item.items}}"
-          wx:for-item="s"
-          wx:key="id"
-          class="timeline-row"
-          data-id="{{s.id}}"
-          bindtap="openReview"
-        >
-          <view class="timeline-axis">
-            <view class="axis-dot"></view>
-            <view class="axis-line"></view>
-          </view>
-          <view class="card timeline-card">
-            <view class="row-meta">
-              <text class="time-text">{{s.timeText}}</text>
-              <view class="meta-right">
-                <text class="lv-tag">L{{s.level}}</text>
-                <text class="muted">{{s.user_turns}} 句</text>
-              </view>
-            </view>
-            <text class="item-title">{{s.scenario_title}}</text>
-            <text wx:if="{{s.topic_preview}}" class="topic-preview">{{s.topic_preview}}</text>
-          </view>
-        </view>
+  <view wx:elif="{{!authenticated}}" class="guest-wrap">
+    <view class="card guest-card">
+      <view class="guest-mark">
+        <view class="guest-mark-inner"></view>
+      </view>
+      <text class="guest-title">登录后查看你的对话复盘与表达本</text>
+      <view class="btn-primary guest-btn" hover-class="btn-primary-hover" bindtap="onWechatLogin">
+        {{loggingIn ? '登录中…' : '微信一键登录'}}
       </view>
     </view>
   </view>
 
-  <view wx:else>
-    <view wx:if="{{!expressions.length}}" class="empty">完成复盘或快练后会收录地道表达</view>
-    <view wx:for="{{expressions}}" wx:key="index" class="card item-card">
-      <text class="better">{{item.better}}</text>
-      <text wx:if="{{item.original}}" class="orig">{{item.original}}</text>
-      <text wx:if="{{item.reason_zh}}" class="reason">{{item.reason_zh}}</text>
+  <block wx:else>
+    <view class="tabs">
+      <view class="tab {{tab === 'sessions' ? 'tab-active' : ''}}" data-tab="sessions" bindtap="setTab">记录</view>
+      <view class="tab {{tab === 'expressions' ? 'tab-active' : ''}}" data-tab="expressions" bindtap="setTab">新学表达</view>
     </view>
-  </view>
+
+    <view wx:if="{{loading}}" class="empty">加载中...</view>
+
+    <view wx:elif="{{tab === 'sessions'}}">
+      <view wx:if="{{!timelineGroups.length}}" class="empty">还没有对话记录</view>
+      <view wx:for="{{timelineGroups}}" wx:key="dateKey" class="day-group">
+        <text class="day-label">{{item.dateLabel}}</text>
+        <view class="timeline-list">
+          <view
+            wx:for="{{item.items}}"
+            wx:for-item="s"
+            wx:key="id"
+            class="timeline-row"
+            data-id="{{s.id}}"
+            bindtap="openReview"
+          >
+            <view class="timeline-axis">
+              <view class="axis-dot"></view>
+              <view class="axis-line"></view>
+            </view>
+            <view class="card timeline-card">
+              <view class="row-meta">
+                <text class="time-text">{{s.timeText}}</text>
+                <view class="meta-right">
+                  <text class="lv-tag">L{{s.level}}</text>
+                  <text class="muted">{{s.user_turns}} 句</text>
+                </view>
+              </view>
+              <text class="item-title">{{s.scenario_title}}</text>
+              <text wx:if="{{s.topic_preview}}" class="topic-preview">{{s.topic_preview}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:else>
+      <view wx:if="{{!expressions.length}}" class="empty">完成复盘或快练后会收录地道表达</view>
+      <view wx:for="{{expressions}}" wx:key="index" class="card item-card">
+        <text class="better">{{item.better}}</text>
+        <text wx:if="{{item.original}}" class="orig">{{item.original}}</text>
+        <text wx:if="{{item.reason_zh}}" class="reason">{{item.reason_zh}}</text>
+      </view>
+    </view>
+  </block>
 </view>

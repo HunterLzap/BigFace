@@ -25,7 +25,12 @@ from app.services import hint, quota
 from app.services.drill import get_drills_for_language, score_drill_answer
 from app.services.review import generate_or_get_review
 from app.services.stats import get_summary_stats, get_token_usage_stats
-from app.services.topic_bank import format_topic_for_roleplay, is_random_topic_request, pick_topic
+from app.services.topic_bank import (
+    format_topic_for_roleplay,
+    get_topic_bank_summary,
+    is_random_topic_request,
+    pick_topic,
+)
 from app.services.translate import translate_turn_cached
 
 
@@ -873,7 +878,10 @@ async def test_admin_settings_users_dashboard_and_disable(wechat_client, monkeyp
             message = ws.receive()
             assert message["type"] == "websocket.close" and message["code"] == 4403
         await client.patch(target, json={"status": "active"})
-        assert (await client.get("/api/sessions", headers=headers)).status_code == 200
+        assert (await client.get("/api/sessions", headers=headers)).status_code == 401
+        relogin = await client.post(url, json=body)
+        assert relogin.status_code == 200
+        assert (await client.get("/api/sessions", headers={"X-User-Token": relogin.json()["token"]})).status_code == 200
     page = (await client.get(users, params=dict(q="ali", auth_type="password", status="active", page_size=150))).json()
     assert page["total"] == 1 and page["page_size"] == 100 and page["items"][0]["username"] == "Alice"
 
@@ -900,3 +908,332 @@ async def test_concurrent_last_turn_and_ad_recovery(wechat_client, monkeypatch):
     monkeypatch.setattr(BASE_CONFIG, "admin_password", "")
     dashboard = (await client.get("/api/admin/settings")).json()["dashboard"]
     assert dashboard["daily_7d"][-1]["ad_views"] == dashboard["overview"]["ad_views_today"] == 1
+
+
+async def test_user_profile_and_avatar_security(wechat_client, tmp_path):
+    client = wechat_client
+
+    # Guest home exposes user: None
+    guest_home = (await client.get("/api/home")).json()
+    assert guest_home["guest"] is True and guest_home["user"] is None
+
+    # WeChat login returns full user profile fields
+    login_data = (await client.post("/api/auth/wechat", json={"code": "one"})).json()
+    user = login_data["user"]
+    assert user["nickname"] is None and user["avatar_url"] is None
+    headers = {"X-User-Token": login_data["token"]}
+
+    # Nickname validation & persistence
+    too_long = await client.patch("/api/user/profile", json={"nickname": "a" * 25}, headers=headers)
+    assert too_long.status_code == 400 and too_long.json() == {"detail": "昵称不能超过 24 个字"}
+
+    bad_url = await client.patch("/api/user/profile", json={"avatar_url": "https://evil.example/x.png"}, headers=headers)
+    assert bad_url.status_code == 400 and bad_url.json() == {"detail": "头像地址无效"}
+    traversal_url = await client.patch("/api/user/profile", json={"avatar_url": "/api/avatars/../secret.png"}, headers=headers)
+    assert traversal_url.status_code == 400 and traversal_url.json() == {"detail": "头像地址无效"}
+
+    updated = await client.patch("/api/user/profile", json={"nickname": "  小明  "}, headers=headers)
+    assert updated.status_code == 200
+    assert updated.json()["user"] == {
+        "id": user["id"],
+        "username": user["username"],
+        "nickname": "小明",
+        "avatar_url": None,
+    }
+
+    home_data = (await client.get("/api/home", headers=headers)).json()
+    assert home_data["user"]["nickname"] == "小明"
+    status_data = (await client.get("/api/auth/status", headers=headers)).json()
+    assert status_data["user"]["nickname"] == "小明"
+
+    # Clear nickname with empty string -> None
+    cleared = await client.patch("/api/user/profile", json={"nickname": "   "}, headers=headers)
+    assert cleared.status_code == 200 and cleared.json()["user"]["nickname"] is None
+
+    # Upload invalid magic bytes & oversized file
+    bad_file = await client.post(
+        "/api/user/avatar",
+        files={"file": ("fake.png", b"not-an-image")},
+        headers=headers,
+    )
+    assert bad_file.status_code == 400 and bad_file.json() == {"detail": "仅支持 PNG、JPG 或 WebP 图片"}
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    oversized = await client.post(
+        "/api/user/avatar",
+        files={"file": ("huge.png", png_bytes + b"\x00" * (2 * 1024 * 1024))},
+        headers=headers,
+    )
+    assert oversized.status_code == 413 and oversized.json() == {"detail": "头像图片不能超过 2MB"}
+
+    # Upload valid PNG avatar
+    up1 = await client.post("/api/user/avatar", files={"file": ("a.png", png_bytes)}, headers=headers)
+    assert up1.status_code == 200
+    body1 = up1.json()
+    assert body1["ok"] is True
+    url1 = body1["avatar_url"]
+    assert url1.startswith(f"/api/avatars/{user['id']}_") and url1.endswith(".png")
+    assert body1["user"]["avatar_url"] == url1
+
+    avatars_dir = tmp_path / "avatars"
+    file1 = avatars_dir / url1.rsplit("/", 1)[-1]
+    assert file1.is_file()
+
+    # Fetch uploaded avatar & check Cache-Control
+    fetched = await client.get(url1)
+    assert fetched.status_code == 200
+    assert fetched.content == png_bytes
+    assert fetched.headers["cache-control"] == "public, max-age=604800"
+
+    # Re-upload WebP avatar -> automatically cleans up old PNG file
+    webp_bytes = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
+    up2 = await client.post("/api/user/avatar", files={"file": ("b.webp", webp_bytes)}, headers=headers)
+    assert up2.status_code == 200
+    url2 = up2.json()["avatar_url"]
+    assert url2.endswith(".webp")
+    assert not file1.exists()
+    file2 = avatars_dir / url2.rsplit("/", 1)[-1]
+    assert file2.is_file()
+    assert (await client.get(url2)).content == webp_bytes
+
+    # Path traversal & invalid filenames must be rejected with 404
+    for bad_path in (
+        "/api/avatars/..%2Fwechat.db",
+        "/api/avatars/a..png",
+        "/api/avatars/test.gif",
+        "/api/avatars/missing_1234.png",
+    ):
+        assert (await client.get(bad_path)).status_code == 404
+
+
+async def test_admin_detail_topics_status_logout_and_avatar_cleanup(wechat_client, tmp_path, monkeypatch):
+    client = wechat_client
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "admin-pass")
+    monkeypatch.setattr(BASE_CONFIG, "llm_api_key", "llm-k")
+    monkeypatch.setattr(BASE_CONFIG, "fallback_llm_api_key", "")
+    monkeypatch.setattr(BASE_CONFIG, "asr_api_key", "asr-k")
+    monkeypatch.setattr(BASE_CONFIG, "tts_provider", "edge")
+    monkeypatch.setattr(BASE_CONFIG, "ad_unit_id", "ad-123")
+
+    # Cookie login & logout flow for admin
+    verify = await client.post("/api/admin/auth/verify", json={"password": "admin-pass"})
+    assert verify.status_code == 200
+    assert (await client.get("/api/admin/auth/status")).json()["authenticated"] is True
+    assert (await client.get("/api/admin/topics")).status_code == 200
+
+    logout = await client.post("/api/admin/auth/logout")
+    assert logout.status_code == 200 and logout.json() == {"ok": True}
+    assert (await client.get("/api/admin/auth/status")).json()["authenticated"] is False
+    assert (await client.get("/api/admin/topics")).status_code == 401
+
+    # Authenticate via header for subsequent admin checks
+    admin_headers = {"X-Admin-Password": "admin-pass"}
+
+    # Topic bank matrix summary (real dir + missing dir degradation)
+    topics_resp = await client.get("/api/admin/topics", headers=admin_headers)
+    assert topics_resp.status_code == 200
+    matrix = topics_resp.json()
+    assert matrix["target_per_cell"] == 30
+    assert matrix["cells_total"] == len(LANGUAGES) * 6
+    assert len(matrix["languages"]) == 10
+    assert len(matrix["levels"]) == 6
+    assert matrix["total"] == sum(lv["total"] for lv in matrix["levels"])
+    assert matrix["total"] > 0
+
+    missing_summary = get_topic_bank_summary(tmp_path / "no-such-bank")
+    assert missing_summary["total"] == 0 and missing_summary["cells_ready"] == 0
+    assert missing_summary["cells_total"] == 60
+
+    # Dashboard system_status
+    overview = (await client.get("/api/admin/settings", headers=admin_headers)).json()
+    sys_status = overview["dashboard"]["system_status"]
+    assert sys_status == {
+        "llm_ready": True,
+        "fallback_llm_ready": False,
+        "asr_ready": True,
+        "tts_ready": True,
+        "wechat_ready": True,
+        "ad_ready": True,
+        "topic_bank_total": matrix["total"],
+    }
+
+    # Create a user, set nickname & avatar, add progress and sessions
+    created = await client.post("/api/admin/users", json={"username": "learner01", "password": "secret"}, headers=admin_headers)
+    assert created.status_code == 200
+    login = (await client.post("/api/auth/login", json={"username": "learner01", "password": "secret"})).json()
+    uid = login["user"]["id"]
+    user_headers = {"X-User-Token": login["token"]}
+
+    await client.patch("/api/user/profile", json={"nickname": "口语小能手"}, headers=user_headers)
+    jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+    avatar_res = (await client.post("/api/user/avatar", files={"file": ("p.jpg", jpg_bytes)}, headers=user_headers)).json()
+    avatar_url = avatar_res["avatar_url"]
+    avatar_path = tmp_path / "avatars" / avatar_url.rsplit("/", 1)[-1]
+    assert avatar_path.is_file()
+
+    # Password login returns updated nickname & avatar_url
+    relogin = (await client.post("/api/auth/login", json={"username": "learner01", "password": "secret"})).json()
+    assert relogin["user"]["nickname"] == "口语小能手" and relogin["user"]["avatar_url"] == avatar_url
+
+    # Search by nickname in admin user list
+    search = (await client.get("/api/admin/users", params={"q": "小能手"}, headers=admin_headers)).json()
+    assert search["total"] == 1
+    assert search["items"][0]["id"] == uid
+    assert search["items"][0]["nickname"] == "口语小能手"
+    assert search["items"][0]["avatar_url"] == avatar_url
+
+    # Seed language progress & 22 sessions to verify filtering and recent-20 cap
+    conn = await get_db()
+    try:
+        await conn.execute(
+            "UPDATE user_progress SET current_level = 2, completed_slots = 1 WHERE user_id = ? AND language = 'en'",
+            (uid,),
+        )
+        for i in range(22):
+            sid = f"sess-{i:02d}"
+            lang = "ja" if i == 21 else "en"
+            await conn.execute(
+                """
+                INSERT INTO sessions (id, user_id, scenario_title, language, level, mode, status,
+                                      prompt_tokens, completion_tokens, started_at)
+                VALUES (?, ?, ?, ?, 1, 'practice', 'ended', 10, 5, ?)
+                """,
+                (sid, uid, f"话题 {i}", lang, f"2026-01-{i + 1:02d} 10:00:00"),
+            )
+        await conn.execute(
+            "INSERT INTO turns (session_id, turn_index, role, transcript) VALUES ('sess-21', 0, 'user', 'こんにちは')"
+        )
+        await conn.commit()
+    finally:
+        await conn.close()
+
+    # 404 for unknown user detail
+    missing_detail = await client.get("/api/admin/users/nonexistent", headers=admin_headers)
+    assert missing_detail.status_code == 404 and missing_detail.json() == {"detail": "用户不存在"}
+
+    # Full user detail profile
+    detail_resp = await client.get(f"/api/admin/users/{uid}", headers=admin_headers)
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["user"]["id"] == uid
+    assert detail["user"]["nickname"] == "口语小能手"
+    assert detail["user"]["avatar_url"] == avatar_url
+    assert detail["quota"]["base_limit"] == BASE_CONFIG.default_daily_turn_limit
+    # Only en (progress > L1/0) and ja (has session) should appear
+    assert [p["code"] for p in detail["progress"]] == ["en", "ja"]
+    assert detail["progress"][0] == {
+        "code": "en",
+        "name": LANGUAGES["en"].name,
+        "current_level": 2,
+        "completed_slots": 1,
+        "slots_per_level": 3,
+    }
+    assert len(detail["recent_sessions"]) == 20
+    latest = detail["recent_sessions"][0]
+    assert latest["id"] == "sess-21"
+    assert latest["language"] == "ja"
+    assert latest["language_name"] == LANGUAGES["ja"].name
+    assert latest["user_turns"] == 1
+    assert latest["total_tokens"] == 15
+
+    # Updating quota on an active user does NOT revoke sessions
+    await client.patch(f"/api/admin/users/{uid}", json={"daily_turn_limit": 50}, headers=admin_headers)
+    assert (await client.get("/api/sessions", headers=user_headers)).status_code == 200
+
+    # Disabling keeps user_sessions (so disabled gets 403), reactivating clears user_sessions (old token -> 401)
+    await client.patch(f"/api/admin/users/{uid}", json={"status": "disabled"}, headers=admin_headers)
+    assert (await client.get("/api/sessions", headers=user_headers)).status_code == 403
+    await client.patch(f"/api/admin/users/{uid}", json={"status": "active"}, headers=admin_headers)
+    assert (await client.get("/api/sessions", headers=user_headers)).status_code == 401
+
+    # Deleting user cleans up their avatar file on disk
+    del_resp = await client.delete(f"/api/admin/users/{uid}", headers=admin_headers)
+    assert del_resp.status_code == 200
+    assert not avatar_path.exists()
+    assert (await client.get(avatar_url)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_spa_lfi_avatar_idor_ws_profile_and_unlimited_ad(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.main import app as main_app
+    from app.routers import call_ws
+
+    db_file = str(tmp_path / "sec.db")
+    monkeypatch.setattr(BASE_CONFIG, "db_path", db_file)
+    monkeypatch.setattr(BASE_CONFIG, "admin_password", "admin-sec")
+    monkeypatch.setattr(BASE_CONFIG, "ad_unit_id", "adunit-test")
+    await init_db(db_file)
+
+    with TestClient(main_app) as tc:
+        # P0: serve_spa must never read files outside frontend/dist or mask /api/* 404s as HTML
+        for bad_path in (
+            "/api/avatars/..%2f..%2f..%2f..%2fbackend/app/config.py",
+            "/api/avatars/..%2fsec.db",
+            "/api/nonexistent/route",
+        ):
+            r = tc.get(bad_path)
+            assert r.status_code == 404, f"Expected 404 for {bad_path}, got {r.status_code}"
+
+        for trav in (
+            "/..%2f..%2fbackend/app/config.py",
+            "/admin/..%2f..%2fbackend/app/config.py",
+        ):
+            r = tc.get(trav)
+            assert "RuntimeConfig" not in r.text
+            assert "WECHAT_APP_SECRET" not in r.text
+
+        # Seed two users
+        admin_headers = {"X-Admin-Password": "admin-sec"}
+        assert tc.post("/api/admin/users", json={"username": "ua", "password": "pw12"}, headers=admin_headers).status_code == 200
+        assert tc.post("/api/admin/users", json={"username": "ub", "password": "pw12"}, headers=admin_headers).status_code == 200
+        tok_a = tc.post("/api/auth/login", json={"username": "ua", "password": "pw12"}).json()["token"]
+        login_b = tc.post("/api/auth/login", json={"username": "ub", "password": "pw12"}).json()
+        tok_b, uid_b = login_b["token"], login_b["user"]["id"]
+        ha = {"X-User-Token": tok_a}
+        hb = {"X-User-Token": tok_b}
+
+        # P1-1: User A cannot claim or delete User B's avatar via PATCH /api/user/profile
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        url_b = tc.post("/api/user/avatar", files={"file": ("b.png", png_bytes)}, headers=hb).json()["avatar_url"]
+        file_b = tmp_path / "avatars" / url_b.rsplit("/", 1)[-1]
+        assert file_b.is_file()
+
+        idor = tc.patch("/api/user/profile", json={"avatar_url": url_b}, headers=ha)
+        assert idor.status_code == 400
+        # User A uploading own avatar must not touch User B's file
+        url_a = tc.post("/api/user/avatar", files={"file": ("a.png", png_bytes)}, headers=ha).json()["avatar_url"]
+        file_a = tmp_path / "avatars" / url_a.rsplit("/", 1)[-1]
+        assert file_b.is_file() and file_a.is_file()
+
+        # Clearing own avatar removes own disk file
+        cleared = tc.patch("/api/user/profile", json={"avatar_url": ""}, headers=ha)
+        assert cleared.status_code == 200 and cleared.json()["user"]["avatar_url"] is None
+        assert not file_a.exists() and file_b.is_file()
+
+        # P2-1: Unlimited quota (daily_turn_limit=0) must set can_watch_ad = False
+        assert tc.patch(f"/api/admin/users/{uid_b}", json={"daily_turn_limit": 0}, headers=admin_headers).status_code == 200
+        home_b = tc.get("/api/home", headers=hb).json()
+        assert home_b["quota"]["unlimited"] is True
+        assert home_b["quota"]["can_watch_ad"] is False
+
+        # P1-2: Updating nickname during an active WS call must NOT kick client with 4403
+        monkeypatch.setattr(
+            call_ws,
+            "build_voice_engine",
+            lambda _cfg: CascadedEngine(asr=FakeASR(), llm=FakeLLM(stream_tokens=["Hi!"]), tts=FakeTTS()),
+        )
+        sess = tc.post("/api/sessions", json={"language": "en", "level": 1}, headers=hb).json()
+        with tc.websocket_connect(f"/ws/call/{sess['session_id']}?token={tok_b}") as ws:
+            # Consume initial opening events (including binary TTS audio) until idle
+            for _ in range(10):
+                msg = ws.receive()
+                if msg.get("text"):
+                    ev = json.loads(msg["text"])
+                    if ev.get("type") == "state" and ev.get("state") == "idle":
+                        break
+            assert tc.patch("/api/user/profile", json={"nickname": "通话中改名"}, headers=hb).status_code == 200
+            ws.send_json({"type": "interrupt"})
+            ev = ws.receive_json()
+            assert ev == {"type": "state", "state": "idle"}

@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 const { test, beforeEach } = require('node:test')
 const api = require('../miniprogram/utils/api')
 const { API_BASE } = require('../miniprogram/config')
@@ -7,6 +9,7 @@ const { watchRewardedAd, quotaState } = require('../miniprogram/utils/ad')
 const pages = {}
 const storage = new Map()
 const redirects = []
+const switchedTabs = []
 const notices = []
 const deny = ({ success }) => success({ statusCode: 401, data: { detail: '微信登录失败' } })
 global.wx = {
@@ -16,16 +19,18 @@ global.wx = {
   request: deny,
   downloadFile: deny,
   uploadFile: deny,
+  login: ({ success }) => success({ code: 'wx-code' }),
   showToast: ({ title }) => notices.push(title),
   reLaunch: ({ url }) => redirects.push(url),
   navigateTo: ({ url }) => redirects.push(url),
+  switchTab: ({ url }) => switchedTabs.push(url),
   connectSocket: () => ({
     onOpen() {}, onMessage(callback) { this.receive = callback }, onError() {},
     onClose(callback) { this.closeWith = callback },
   }),
 }
 
-for (const name of ['home', 'call', 'history', 'review', 'drill']) {
+for (const name of ['home', 'call', 'history', 'review', 'drill', 'profile']) {
   global.Page = definition => { pages[name] = definition }
   require(`../miniprogram/pages/${name}/${name}`)
 }
@@ -39,31 +44,54 @@ function page(name) {
 }
 
 beforeEach(() => {
+  storage.clear()
   wx.request = deny
+  wx.downloadFile = deny
+  wx.uploadFile = deny
+  wx.login = ({ success }) => success({ code: 'wx-code' })
   delete wx.createRewardedVideoAd
-  redirects.length = notices.length = 0
+  redirects.length = switchedTabs.length = notices.length = 0
   api.saveAuth('old', 'learner')
 })
 
-test('普通请求保留后端提示，音频请求使用登录提示，均清除凭证', async () => {
+test('普通请求保留后端提示，音频与头像上传使用登录提示，均清除凭证', async () => {
   for (const [request, message] of [
     [api.authStatus, '微信登录失败'],
     [api.downloadDrillAudio, '请重新登录'],
     [api.uploadDrillAudio, '请重新登录'],
+    [api.uploadAvatar, '请重新登录'],
   ]) {
     api.saveAuth('old', 'learner')
     await assert.rejects(request('q', 'audio'), { code: 'UNAUTHORIZED', message })
     assert.equal(api.getToken(), '')
     assert.equal(api.getUsername(), '')
+    assert.equal(api.getUser(), null)
   }
 })
 
-test('设置请求失效后首页恢复游客状态', async () => {
-  const home = page('home')
-  home.setData({ authenticated: true, username: 'learner' })
-  await home.openSettings()
-  assert.equal(home.data.authenticated, false)
-  assert.equal(home.data.username, '')
+test('api 工具层保存资料、头像地址拼接、昵称兜底与选中语种同步', () => {
+  api.saveAuth('tok-1', { id: 'u1', username: 'wx_12345678', nickname: '', avatar_url: '/api/avatars/a.png' })
+  assert.equal(api.getToken(), 'tok-1')
+  assert.equal(api.getUsername(), 'wx_12345678')
+  assert.deepEqual(api.getUser(), { id: 'u1', username: 'wx_12345678', nickname: '', avatar_url: '/api/avatars/a.png' })
+  assert.equal(api.getDisplayName(api.getUser()), '微信学习者')
+  assert.equal(api.getDisplayName({ nickname: '  小新  ', username: 'wx_12345678' }), '小新')
+  assert.equal(api.avatarFullUrl('/api/avatars/a.png'), `${API_BASE}/api/avatars/a.png`)
+  assert.equal(api.avatarFullUrl('https://cdn.example.com/a.png'), 'https://cdn.example.com/a.png')
+  assert.equal(api.avatarFullUrl(''), '')
+  api.saveSelectedLanguage('ja')
+  assert.equal(api.getSelectedLanguage(), 'ja')
+  api.saveSelectedLanguage('')
+  assert.equal(api.getSelectedLanguage(), '')
+})
+
+test('我的页拉取音色失效后恢复游客状态', async () => {
+  const profile = page('profile')
+  profile.setData({ authenticated: true, displayName: '小新', user: { id: 'u1', username: 'wx_1', nickname: '小新', avatar_url: '' } })
+  await profile.loadVoices('en')
+  assert.equal(profile.data.authenticated, false)
+  assert.equal(profile.data.user, null)
+  assert.equal(profile.data.displayName, '微信学习者')
 })
 
 for (const code of [4401, 4403, 4404]) {
@@ -90,7 +118,7 @@ for (const method of ['onTranslate', 'toggleHints']) {
   })
 }
 
-for (const [name, method] of [['history', 'loadData'], ['review', 'onLoad'], ['drill', 'onNext']]) {
+for (const [name, method] of [['review', 'onLoad'], ['drill', 'onNext']]) {
   test(`${name} 登录失效后提示并返回首页`, async () => {
     await page(name)[method]({ session_id: 's' })
     assert.deepEqual(notices, ['登录已失效，请重新登录'])
@@ -98,9 +126,66 @@ for (const [name, method] of [['history', 'loadData'], ['review', 'onLoad'], ['d
   })
 }
 
-const quota = { ad_enabled: true, can_watch_ad: true, ad_unit_id: 'video', ad_reward_turns: 5 }
-const bonus = { ...quota, remaining: 5, can_watch_ad: false }
-const exhausted = { code: 'QUOTA_EXCEEDED', quota }
+test('记录页一级 Tab 支持游客引导态、401 优雅降级与原地微信登录', async () => {
+  // 1) 无 token 且未登录：安静停留在游客引导态，不报错也不跳转首页
+  api.saveAuth('', '')
+  wx.request = ({ url, success }) => {
+    if (url.endsWith('/api/auth/status')) {
+      return success({ statusCode: 200, data: { authenticated: false, user: null } })
+    }
+    assert.fail('未登录时不应拉取记录接口')
+  }
+  const history = page('history')
+  await history.loadData()
+  assert.equal(history.data.authenticated, false)
+  assert.equal(history.data.loading, false)
+  assert.deepEqual(notices, [])
+  assert.deepEqual(redirects, [])
+
+  // 2) 原地微信登录：登录成功后立即加载记录与表达本
+  wx.request = ({ url, method, data, success }) => {
+    if (url.endsWith('/api/auth/wechat')) {
+      assert.equal(method, 'POST')
+      assert.deepEqual(data, { code: 'wx-code' })
+      return success({
+        statusCode: 200,
+        data: { token: 'new-tok', user: { id: 'u1', username: 'wx_001', nickname: '小宇', avatar_url: '' } },
+      })
+    }
+    if (url.endsWith('/api/sessions')) {
+      return success({
+        statusCode: 200,
+        data: { sessions: [{ id: 's1', level: 2, user_turns: 4, scenario_title: '咖啡点单', started_at: '2026-05-01 10:00:00' }] },
+      })
+    }
+    if (url.endsWith('/api/expressions')) {
+      return success({
+        statusCode: 200,
+        data: { expressions: [{ better: 'Could I grab a latte?', original: 'Give me latte', reason_zh: '更礼貌自然' }] },
+      })
+    }
+    assert.fail(`unexpected url: ${url}`)
+  }
+  await history.onWechatLogin()
+  assert.equal(history.data.authenticated, true)
+  assert.equal(history.data.loading, false)
+  assert.equal(history.data.timelineGroups.length, 1)
+  assert.equal(history.data.expressions.length, 1)
+  assert.equal(api.getToken(), 'new-tok')
+
+  // 3) 已登录时 401：不强制跳首页，优雅切回未登录态并提示重新登录
+  wx.request = deny
+  await history.loadData()
+  assert.equal(history.data.authenticated, false)
+  assert.deepEqual(history.data.timelineGroups, [])
+  assert.deepEqual(history.data.expressions, [])
+  assert.deepEqual(redirects, [])
+  assert.deepEqual(notices, ['登录已失效，请重新登录'])
+})
+
+const quota = { total_limit: 20, remaining: 12, unlimited: false, ad_enabled: true, can_watch_ad: true, ad_unit_id: 'video', ad_reward_turns: 5 }
+const bonus = { ...quota, remaining: 17, total_limit: 25, can_watch_ad: false }
+const exhausted = { code: 'QUOTA_EXCEEDED', quota: { ...quota, remaining: 0 } }
 
 test('创建会话区分额度、限流和停用，仅停用清除登录凭证', async () => {
   for (const [statusCode, detail, expected] of [
@@ -148,9 +233,9 @@ function mockVideo(id, outcome) {
     return ad
   }
   wx.request = ({ url, method, data, success }) => {
-    const path = url.slice(API_BASE.length)
-    requests.push([method, path, data])
-    const response = path.endsWith('/prepare')
+    const pathPart = url.slice(API_BASE.length)
+    requests.push([method, pathPart, data])
+    const response = pathPart.endsWith('/prepare')
       ? { ticket: 'once', ad_unit_id: id, reward_turns: 5 }
       : { ok: true, quota: bonus, reward_turns: 5 }
     success({ statusCode: 200, data: response })
@@ -297,6 +382,43 @@ test('首页未开通广告时可直接快练，退出后清空额度和续接�
   assert.equal(home.data.quotaOpen, false)
 })
 
+test('首页跳记录和我的页使用 switchTab，并同步我的页选中的语种与等级', async () => {
+  const home = page('home')
+  home.goHistory()
+  home.goProfile()
+  assert.deepEqual(switchedTabs, ['/pages/history/history', '/pages/profile/profile'])
+  assert.deepEqual(redirects, [])
+
+  api.saveSelectedLanguage('ja')
+  wx.request = ({ url, success }) => {
+    if (url.endsWith('/api/auth/status')) {
+      return success({ statusCode: 200, data: { authenticated: true, user: { id: 'u1', username: 'wx_1', nickname: '', avatar_url: '/api/avatars/u1.png' } } })
+    }
+    if (url.includes('/api/home?language=ja')) {
+      return success({
+        statusCode: 200,
+        data: {
+          guest: false,
+          language: 'ja',
+          user: { id: 'u1', username: 'wx_1', nickname: '', avatar_url: '/api/avatars/u1.png' },
+          quota,
+          stats: { streak_days: 2, today_sentences: 3, learned_sentences: 4 },
+          languages: [
+            { code: 'en', name: '英语', native_name: 'English', progress: { current_level: 1, completed_slots: 0, slots_per_level: 3, exam_ready: false }, levels: [] },
+            { code: 'ja', name: '日语', native_name: '日本語', progress: { current_level: 3, completed_slots: 1, slots_per_level: 3, exam_ready: false }, levels: [] },
+          ],
+        },
+      })
+    }
+    assert.fail(`unexpected url: ${url}`)
+  }
+  await home.checkAuthAndLoad(api.getSelectedLanguage())
+  assert.equal(home.data.language, 'ja')
+  assert.equal(home.data.selectedLevel, 3)
+  assert.equal(home.data.displayName, '微信学习者')
+  assert.equal(home.data.avatarSrc, `${API_BASE}/api/avatars/u1.png`)
+})
+
 test('通话额度耗尽取消录音，领奖后留在通话页等待用户开麦', async () => {
   const call = page('call')
   let stops = 0
@@ -315,4 +437,168 @@ test('通话额度耗尽取消录音，领奖后留在通话页等待用户开�
   assert.equal(call.data.quotaOpen, false)
   assert.equal(call.data.phase, 'idle')
   assert.deepEqual(redirects, [])
+})
+
+test('我的页完整流程：微信一键登录、选头像上传、改昵称、主动看广告、切语种与退出登录', async () => {
+  api.saveAuth('', '')
+  const homePayload = {
+    guest: false,
+    language: 'en',
+    user: { id: 'u1', username: 'wx_deadbeef', nickname: '', avatar_url: '' },
+    quota,
+    stats: { streak_days: 5, today_sentences: 12, learned_sentences: 34 },
+    languages: [
+      { code: 'en', name: '英语', native_name: 'English', progress: { current_level: 1, completed_slots: 0 } },
+      { code: 'ja', name: '日语', native_name: '日本語', progress: { current_level: 2, completed_slots: 1 } },
+      { code: 'fr', name: '法语', native_name: 'Français', progress: { current_level: 1, completed_slots: 0 } },
+    ],
+  }
+
+  wx.request = ({ url, method, data, success }) => {
+    if (url.endsWith('/api/auth/wechat')) {
+      assert.equal(method, 'POST')
+      return success({ statusCode: 200, data: { token: 'profile-tok', user: homePayload.user } })
+    }
+    if (url.includes('/api/home')) {
+      return success({ statusCode: 200, data: homePayload })
+    }
+    if (url.includes('/api/voices')) {
+      return success({ statusCode: 200, data: { voices: [{ id: '', label: '默认自动' }, { id: 'en-US-AvaNeural', label: 'Ava (US · 女)' }] } })
+    }
+    if (url.endsWith('/api/user/profile')) {
+      assert.equal(method, 'PATCH')
+      assert.deepEqual(data, { nickname: '大白' })
+      return success({ statusCode: 200, data: { ok: true, user: { ...homePayload.user, nickname: '大白', avatar_url: '/api/avatars/u1.png' } } })
+    }
+    if (url.endsWith('/api/auth/logout')) {
+      assert.equal(method, 'POST')
+      return success({ statusCode: 200, data: { ok: true } })
+    }
+    assert.fail(`unexpected request: ${method} ${url}`)
+  }
+
+  wx.uploadFile = ({ url, filePath, name, header, success }) => {
+    assert.equal(url, `${API_BASE}/api/user/avatar`)
+    assert.equal(filePath, 'wxfile://tmp_avatar.png')
+    assert.equal(name, 'file')
+    assert.equal(header['X-User-Token'], 'profile-tok')
+    success({
+      statusCode: 200,
+      data: JSON.stringify({
+        ok: true,
+        avatar_url: '/api/avatars/u1.png',
+        user: { ...homePayload.user, avatar_url: '/api/avatars/u1.png' },
+      }),
+    })
+  }
+
+  const profile = page('profile')
+  // 1) 未登录微信一键登录
+  await profile.onWechatLogin()
+  assert.equal(profile.data.authenticated, true)
+  assert.equal(profile.data.displayName, '微信学习者')
+  assert.equal(profile.data.canWatchAd, true)
+  assert.deepEqual(profile.data.learningLanguages.map(l => l.code), ['en', 'ja'])
+  assert.deepEqual(profile.data.voiceLabels, ['默认自动', 'Ava (US · 女)'])
+
+  // 2) 选头像上传
+  await profile.onChooseAvatar({ detail: { avatarUrl: 'wxfile://tmp_avatar.png' } })
+  assert.equal(profile.data.avatarSrc, `${API_BASE}/api/avatars/u1.png`)
+  assert.equal(notices.at(-1), '头像已更新')
+
+  // 3) 改昵称保存
+  profile.openNicknameDrawer()
+  assert.equal(profile.data.nicknameDrawerOpen, true)
+  profile.onNicknameInput({ detail: { value: '  大白  ' } })
+  await profile.onSaveNickname()
+  assert.equal(profile.data.nicknameDrawerOpen, false)
+  assert.equal(profile.data.displayName, '大白')
+  assert.equal(profile.data.avatarInitial, '大')
+  assert.equal(notices.at(-1), '昵称已更新')
+
+  // 4) 主动看视频领额度
+  const origReq = wx.request
+  mockVideo('video', 'complete')
+  await profile.onWatchAd()
+  assert.deepEqual(profile.data.quota, bonus)
+  assert.equal(profile.data.canWatchAd, false)
+  assert.equal(notices.at(-1), '已领取 +5 句')
+  wx.request = origReq
+
+  // 5) 点击语种胶囊保存并 switchTab 回首页
+  profile.onSelectLanguage({ currentTarget: { dataset: { code: 'ja' } } })
+  assert.equal(api.getSelectedLanguage(), 'ja')
+  assert.deepEqual(switchedTabs, ['/pages/home/home'])
+
+  // 6) 退出登录
+  await profile.onLogout()
+  assert.equal(profile.data.authenticated, false)
+  assert.equal(profile.data.user, null)
+  assert.equal(profile.data.quota, null)
+  assert.equal(api.getToken(), '')
+  assert.equal(api.getUser(), null)
+  assert.equal(notices.at(-1), '已退出登录')
+})
+
+test('静态检查：tabBar 配置、6 张 81x81 PNG 图标、禁止对 tab 页误用 navigateTo 与零技术黑话', () => {
+  const miniRoot = path.join(__dirname, '..', 'miniprogram')
+  const appJson = JSON.parse(fs.readFileSync(path.join(miniRoot, 'app.json'), 'utf8'))
+
+  // 1) tabBar 3 个页面完整且都在 pages 列表内
+  assert.ok(appJson.tabBar && Array.isArray(appJson.tabBar.list))
+  assert.equal(appJson.tabBar.list.length, 3)
+  assert.deepEqual(
+    appJson.tabBar.list.map(item => [item.pagePath, item.text]),
+    [
+      ['pages/home/home', '练习'],
+      ['pages/history/history', '记录'],
+      ['pages/profile/profile', '我的'],
+    ]
+  )
+
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const tabPages = new Set()
+  for (const item of appJson.tabBar.list) {
+    tabPages.add(item.pagePath)
+    assert.ok(appJson.pages.includes(item.pagePath), `pages 缺少 ${item.pagePath}`)
+    for (const ext of ['.js', '.json', '.wxml', '.wxss']) {
+      assert.ok(fs.existsSync(path.join(miniRoot, `${item.pagePath}${ext}`)), `缺少页面文件 ${item.pagePath}${ext}`)
+    }
+    for (const iconRel of [item.iconPath, item.selectedIconPath]) {
+      const iconPath = path.join(miniRoot, iconRel)
+      assert.ok(fs.existsSync(iconPath), `缺少图标 ${iconRel}`)
+      const buf = fs.readFileSync(iconPath)
+      assert.ok(buf.length >= 24, `图标文件过小 ${iconRel}`)
+      assert.ok(buf.subarray(0, 8).equals(pngSig), `不是合法 PNG: ${iconRel}`)
+      assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `缺少 IHDR: ${iconRel}`)
+      assert.equal(buf.readUInt32BE(16), 81, `图标宽度非 81: ${iconRel}`)
+      assert.equal(buf.readUInt32BE(20), 81, `图标高度非 81: ${iconRel}`)
+    }
+  }
+
+  // 2) 遍历全部 miniprogram/**/*.js 确认无对 tabBar 页误用 wx.navigateTo
+  function walk(dir, ext) {
+    const out = []
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...walk(full, ext))
+      else if (entry.name.endsWith(ext)) out.push(full)
+    }
+    return out
+  }
+
+  for (const jsFile of walk(miniRoot, '.js')) {
+    const src = fs.readFileSync(jsFile, 'utf8')
+    for (const tabPath of tabPages) {
+      const badRe = new RegExp(`navigateTo\\s*\\(\\s*\\{[\\s\\S]{0,120}${tabPath.replace(/\//g, '\\/')}`)
+      assert.ok(!badRe.test(src), `${path.relative(miniRoot, jsFile)} 误用 navigateTo 跳转到 tabBar 页 ${tabPath}`)
+    }
+  }
+
+  // 3) 遍历全部 WXML 确认不暴露底层技术术语
+  const forbiddenTerms = /\b(openid|adUnitId|errMsg|token|ticket|401|403)\b/i
+  for (const wxmlFile of walk(miniRoot, '.wxml')) {
+    const content = fs.readFileSync(wxmlFile, 'utf8')
+    assert.ok(!forbiddenTerms.test(content), `${path.relative(miniRoot, wxmlFile)} 包含禁止暴露的技术术语`)
+  }
 })

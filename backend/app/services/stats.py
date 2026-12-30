@@ -4,8 +4,10 @@ import json
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from ..config import BASE_CONFIG, RuntimeConfig
 from ..db import get_db
 from ..levels import LANGUAGES
+from .topic_bank import get_topic_bank_summary
 
 
 async def get_summary_stats(db_path: str | None = None, user_id: str = "default") -> dict[str, Any]:
@@ -118,7 +120,7 @@ async def get_token_usage_stats(db_path: str | None = None) -> dict[str, Any]:
 
 _AUTH_TYPE = "CASE WHEN u.wechat_openid IS NOT NULL THEN 'wechat' ELSE 'password' END"
 _USER_STATS = f"""
-    SELECT u.id, u.username, {_AUTH_TYPE} AS auth_type, u.status,
+    SELECT u.id, u.username, u.nickname, u.avatar_url, {_AUTH_TYPE} AS auth_type, u.status,
            (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions_count,
            (SELECT COUNT(*) FROM sessions s JOIN turns t ON s.id = t.session_id
             WHERE s.user_id = u.id AND t.role = 'user'
@@ -135,8 +137,13 @@ async def admin_users(conn, default_limit: int, q="", auth_type="", status="", p
         filters.append("u.id = ?")
         args.append(user_id)
     if q.strip():
-        filters.append("(instr(lower(u.username), lower(?)) OR instr(lower(u.id), lower(?)))")
-        args.extend([q.strip(), q.strip()])
+        term = q.strip()
+        filters.append(
+            "(instr(lower(u.username), lower(?)) "
+            "OR instr(lower(COALESCE(u.nickname, '')), lower(?)) "
+            "OR instr(lower(u.id), lower(?)))"
+        )
+        args.extend([term, term, term])
     if auth_type:
         filters.append(f"{_AUTH_TYPE} = ?")
         args.append(auth_type)
@@ -156,7 +163,7 @@ async def admin_users(conn, default_limit: int, q="", auth_type="", status="", p
     return {"total": total, "page": page, "page_size": page_size, "items": [dict(r) for r in rows]}
 
 
-async def admin_dashboard(conn) -> dict:
+async def admin_dashboard(conn, cfg: RuntimeConfig | None = None) -> dict:
     rows = await conn.execute_fetchall("""
         WITH RECURSIVE days(d) AS (
             SELECT date('now','localtime','-6 days')
@@ -213,5 +220,25 @@ async def admin_dashboard(conn) -> dict:
     top = await conn.execute_fetchall(_USER_STATS + """
         FROM users u ORDER BY total_tokens DESC, sessions_count DESC, u.id LIMIT 10
     """)
-    return {"overview": overview, "daily_7d": daily, "upstream_today": upstream,
-            "languages": languages, "top_users": [dict(row) for row in top]}
+    active_cfg = cfg or BASE_CONFIG
+    topic_summary = get_topic_bank_summary()
+    system_status = {
+        "llm_ready": bool(active_cfg.llm_base_url and active_cfg.llm_api_key and active_cfg.llm_model),
+        "fallback_llm_ready": bool(
+            active_cfg.fallback_llm_base_url and active_cfg.fallback_llm_api_key and active_cfg.fallback_llm_model
+        ),
+        "asr_ready": bool(active_cfg.asr_base_url and active_cfg.asr_api_key and active_cfg.asr_model),
+        "tts_ready": (active_cfg.tts_provider or "edge").lower() == "edge"
+        or bool(active_cfg.tts_base_url and active_cfg.tts_api_key),
+        "wechat_ready": bool(active_cfg.wechat_app_id and active_cfg.wechat_app_secret),
+        "ad_ready": bool(active_cfg.ad_unit_id),
+        "topic_bank_total": topic_summary["total"],
+    }
+    return {
+        "overview": overview,
+        "daily_7d": daily,
+        "upstream_today": upstream,
+        "languages": languages,
+        "top_users": [dict(row) for row in top],
+        "system_status": system_status,
+    }

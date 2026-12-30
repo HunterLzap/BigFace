@@ -4,8 +4,35 @@
     "pages/call/call",
     "pages/drill/drill",
     "pages/review/review",
-    "pages/history/history"
+    "pages/history/history",
+    "pages/profile/profile"
   ],
+  "tabBar": {
+    "color": "#9CA3AF",
+    "selectedColor": "#58CC02",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/home/home",
+        "text": "练习",
+        "iconPath": "assets/tab/practice.png",
+        "selectedIconPath": "assets/tab/practice-active.png"
+      },
+      {
+        "pagePath": "pages/history/history",
+        "text": "记录",
+        "iconPath": "assets/tab/history.png",
+        "selectedIconPath": "assets/tab/history-active.png"
+      },
+      {
+        "pagePath": "pages/profile/profile",
+        "text": "我的",
+        "iconPath": "assets/tab/profile.png",
+        "selectedIconPath": "assets/tab/profile-active.png"
+      }
+    ]
+  },
   "window": {
     "navigationBarBackgroundColor": "#FAFAF8",
     "navigationBarTextStyle": "black",

@@ -2,7 +2,9 @@ const { API_BASE } = require('../config')
 
 const TOKEN_KEY = 'bigface_user_token'
 const USERNAME_KEY = 'bigface_username'
+const USER_KEY = 'bigface_user_profile'
 const PREFS_KEY = 'bigface_learner_prefs'
+const SELECTED_LANG_KEY = 'bigface_selected_language'
 
 const DEFAULT_PREFS = {
   volume: 1.0,
@@ -11,22 +13,88 @@ const DEFAULT_PREFS = {
   voiceOverride: '',
 }
 
+function normalizeUser(user) {
+  if (!user || typeof user !== 'object') return null
+  return {
+    id: user.id || '',
+    username: user.username || '',
+    nickname: user.nickname || '',
+    avatar_url: user.avatar_url || '',
+  }
+}
+
 function getToken() {
   return wx.getStorageSync(TOKEN_KEY) || ''
 }
 
-function saveAuth(token, username) {
-  if (token) {
-    wx.setStorageSync(TOKEN_KEY, token)
-    wx.setStorageSync(USERNAME_KEY, username || '')
+function saveUser(user) {
+  const normalized = normalizeUser(user)
+  if (normalized) {
+    wx.setStorageSync(USER_KEY, normalized)
+    wx.setStorageSync(USERNAME_KEY, normalized.username)
   } else {
-    wx.removeStorageSync(TOKEN_KEY)
+    wx.removeStorageSync(USER_KEY)
     wx.removeStorageSync(USERNAME_KEY)
   }
 }
 
+function getUser() {
+  const stored = wx.getStorageSync(USER_KEY)
+  if (stored && typeof stored === 'object') return normalizeUser(stored)
+  const username = wx.getStorageSync(USERNAME_KEY) || ''
+  if (username) return { id: '', username, nickname: '', avatar_url: '' }
+  return null
+}
+
+function getDisplayName(user) {
+  const nick = user && typeof user.nickname === 'string' ? user.nickname.trim() : ''
+  return nick || '微信学习者'
+}
+
+function avatarFullUrl(url) {
+  if (!url || typeof url !== 'string') return ''
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `${API_BASE}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`
+}
+
+function saveAuth(token, userOrUsername) {
+  if (token) {
+    wx.setStorageSync(TOKEN_KEY, token)
+    if (userOrUsername && typeof userOrUsername === 'object') {
+      saveUser(userOrUsername)
+    } else {
+      const username = userOrUsername || ''
+      wx.setStorageSync(USERNAME_KEY, username)
+      if (username) {
+        wx.setStorageSync(USER_KEY, { id: '', username, nickname: '', avatar_url: '' })
+      } else {
+        wx.removeStorageSync(USER_KEY)
+      }
+    }
+  } else {
+    wx.removeStorageSync(TOKEN_KEY)
+    wx.removeStorageSync(USERNAME_KEY)
+    wx.removeStorageSync(USER_KEY)
+  }
+}
+
 function getUsername() {
-  return wx.getStorageSync(USERNAME_KEY) || ''
+  const user = getUser()
+  return (user && user.username) || wx.getStorageSync(USERNAME_KEY) || ''
+}
+
+function getSelectedLanguage() {
+  return wx.getStorageSync(SELECTED_LANG_KEY) || ''
+}
+
+function saveSelectedLanguage(code) {
+  if (code) {
+    wx.setStorageSync(SELECTED_LANG_KEY, code)
+  } else {
+    wx.removeStorageSync(SELECTED_LANG_KEY)
+  }
 }
 
 function loadPrefs() {
@@ -161,16 +229,54 @@ function uploadDrillAudio(questionId, filePath) {
   })
 }
 
+function uploadAvatar(filePath) {
+  return new Promise((resolve, reject) => {
+    wx.uploadFile({
+      url: `${API_BASE}/api/user/avatar`,
+      filePath,
+      name: 'file',
+      header: buildHeaders(),
+      success(res) {
+        if (res.statusCode === 401) return reject(unauthorized())
+        let body = {}
+        try {
+          body = JSON.parse(res.data || '{}')
+        } catch (e) {}
+        const detail = body.detail
+        const message = typeof detail === 'string' ? detail : detail && detail.message
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve(body)
+        } else if (res.statusCode === 403) {
+          reject(forbidden(message))
+        } else {
+          reject(new Error(message || '头像上传失败，请稍后重试'))
+        }
+      },
+      fail() {
+        reject(new Error('头像上传失败，请稍后重试'))
+      },
+    })
+  })
+}
+
 module.exports = {
   redirectIfUnauthorized,
   getToken,
   saveAuth,
+  saveUser,
+  getUser,
+  getDisplayName,
+  avatarFullUrl,
   getUsername,
+  getSelectedLanguage,
+  saveSelectedLanguage,
   loadPrefs,
   savePrefs,
   authStatus: () => request('/api/auth/status'),
   wechatLogin: (code) => request('/api/auth/wechat', 'POST', { code }),
   logout: () => request('/api/auth/logout', 'POST'),
+  updateProfile: (payload) => request('/api/user/profile', 'PATCH', payload),
+  uploadAvatar,
   getHome: (language) => request(`/api/home?language=${encodeURIComponent(language)}`),
   listVoices: (language) => request(`/api/voices?language=${encodeURIComponent(language)}`),
   createScenario: (payload) => request('/api/scenarios', 'POST', payload),

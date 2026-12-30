@@ -18,29 +18,23 @@ Page({
     quotaOpen: false,
     watchingAd: false,
     levelDrawerOpen: false,
-    settingsOpen: false,
-    prefs: api.loadPrefs(),
-    volumePercent: 100,
-    voices: [{ id: '', label: '默认自动' }],
-    voiceLabels: ['默认自动'],
-    voiceIndex: 0,
     authenticated: false,
     loginOpen: false,
     loggingIn: false,
     username: '',
+    displayName: '微信学习者',
+    avatarSrc: '',
+    avatarInitial: '微',
   },
 
   onShow() {
     if (this.data.loggingIn || this.data.watchingAd) return
-    const prefs = api.loadPrefs()
-    this.setData({
-      prefs,
-      volumePercent: Math.round(prefs.volume * 100),
-    })
-    this.checkAuthAndLoad()
+    const savedLang = api.getSelectedLanguage()
+    const targetLang = savedLang || this.data.language
+    this.checkAuthAndLoad(targetLang)
   },
 
-  async checkAuthAndLoad() {
+  async checkAuthAndLoad(targetLang = this.data.language) {
     const token = api.getToken()
     const status = await api.authStatus().catch(() => null)
     if (token !== api.getToken() || this.data.loggingIn) return
@@ -50,7 +44,7 @@ Page({
     }
     if (!status || !status.authenticated) this.resetGuest()
     try {
-      await this.loadHome(this.data.language, status)
+      await this.loadHome(targetLang, status)
     } catch (err) {
       wx.showToast({ title: '首页加载失败，请稍后重试', icon: 'none' })
     }
@@ -69,13 +63,13 @@ Page({
       ...quotaState(null),
       quotaOpen: false,
       username: '',
+      displayName: '微信学习者',
+      avatarSrc: '',
+      avatarInitial: '微',
       selectedLevel: 1,
       progress,
       languages: this.data.languages.map(lang => ({ ...lang, progress })),
       stats: { streak_days: 0, today_sentences: 0, learned_sentences: 0 },
-      voices: [{ id: '', label: '默认自动' }],
-      voiceLabels: ['默认自动'],
-      voiceIndex: 0,
     })
   },
 
@@ -95,10 +89,20 @@ Page({
     const curLevel = progress.current_level
     const nextLevel = data.language === this.data.language ? Math.min(this.data.selectedLevel, curLevel) : curLevel
 
+    const user = authenticated
+      ? (data.user || (status && status.user) || api.getUser())
+      : null
+    if (user) api.saveUser(user)
+    const displayName = api.getDisplayName(user)
+    const avatarSrc = authenticated ? api.avatarFullUrl(user && user.avatar_url) : ''
+
     this.setData({
       authenticated,
       ...quotaState(authenticated ? data.quota : null),
-      username: authenticated ? (status.user ? status.user.username : api.getUsername()) : '',
+      username: authenticated ? ((user && user.username) || api.getUsername()) : '',
+      displayName,
+      avatarSrc,
+      avatarInitial: displayName.slice(0, 1),
       language: data.language,
       currentLangName: activeLang ? activeLang.native_name : 'English',
       languages,
@@ -112,7 +116,7 @@ Page({
   },
 
   openLogin() {
-    this.setData({ loginOpen: true, settingsOpen: false, levelDrawerOpen: false })
+    this.setData({ loginOpen: true, levelDrawerOpen: false })
   },
 
   closeLogin() {
@@ -137,7 +141,7 @@ Page({
       })
       if (!code) throw new Error()
       const result = await api.wechatLogin(code)
-      api.saveAuth(result.token, result.user.username)
+      api.saveAuth(result.token, result.user)
       await this.loadHome(this.data.language, { authenticated: true, user: result.user })
       if (!this.data.authenticated) throw new Error()
       const action = this.pendingAction
@@ -157,32 +161,12 @@ Page({
   openLevelDrawer() { this.setData({ levelDrawerOpen: true }) },
   closeLevelDrawer() { this.setData({ levelDrawerOpen: false }) },
 
-  async openSettings() {
-    this.setData({ settingsOpen: true })
-    if (!this.data.authenticated) return
-    try {
-      const res = await api.listVoices(this.data.language)
-      if (!this.data.authenticated) return
-      const voices = res.voices || [{ id: '', label: '默认自动' }]
-      const idx = Math.max(0, voices.findIndex((v) => v.id === this.data.prefs.voiceOverride))
-      this.setData({
-        voices,
-        voiceLabels: voices.map((v) => v.label),
-        voiceIndex: idx,
-      })
-    } catch (err) {
-      if (err && err.code === 'UNAUTHORIZED') this.resetGuest()
-      if (err && err.code === 'FORBIDDEN') this.handleForbidden(err)
-    }
-  },
-
-  closeSettings() { this.setData({ settingsOpen: false }) },
-
   async onLangPickerChange(e) {
     const idx = Number(e.detail.value)
     const lang = this.data.languages[idx]
     if (!lang) return
     try {
+      api.saveSelectedLanguage(lang.code)
       await this.loadHome(lang.code)
     } catch (err) {
       wx.showToast({ title: '切换语种失败，请稍后重试', icon: 'none' })
@@ -278,50 +262,11 @@ Page({
   },
 
   goHistory() {
-    if (!this.requireLogin(() => this.goHistory())) return
-    wx.navigateTo({ url: '/pages/history/history' })
+    wx.switchTab({ url: '/pages/history/history' })
   },
 
-  onVoiceChange(e) {
-    const idx = Number(e.detail.value)
-    const v = this.data.voices[idx]
-    const prefs = { ...this.data.prefs, voiceOverride: v ? v.id : '' }
-    api.savePrefs(prefs)
-    this.setData({ prefs, voiceIndex: idx })
-  },
-
-  onVolumeChange(e) {
-    const pct = Number(e.detail.value)
-    const prefs = { ...this.data.prefs, volume: pct / 100 }
-    api.savePrefs(prefs)
-    this.setData({ prefs, volumePercent: pct })
-  },
-
-  onSpeedChange(e) {
-    const rate = Number(e.currentTarget.dataset.rate)
-    const prefs = { ...this.data.prefs, playbackRate: rate }
-    api.savePrefs(prefs)
-    this.setData({ prefs })
-  },
-
-  onAutoSubChange(e) {
-    const prefs = { ...this.data.prefs, autoSubtitle: Boolean(e.detail.value) }
-    api.savePrefs(prefs)
-    this.setData({ prefs })
-  },
-
-  async onLogout() {
-    try {
-      await api.logout()
-    } catch (e) {}
-    api.saveAuth('', '')
-    this.closeSettings()
-    this.resetGuest()
-    try {
-      await this.loadHome(this.data.language)
-    } catch (err) {
-      wx.showToast({ title: '首页加载失败，请稍后重试', icon: 'none' })
-    }
+  goProfile() {
+    wx.switchTab({ url: '/pages/profile/profile' })
   },
 
   onShareAppMessage() {

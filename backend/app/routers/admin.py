@@ -13,12 +13,16 @@ from pydantic import BaseModel, Field
 from ..auth import check_admin_secret, hash_password, is_admin_auth_enabled, require_admin
 from ..config import BASE_CONFIG
 from ..db import ensure_user_progress, get_db, load_runtime_config
+from ..levels import LANGUAGES, SLOTS_PER_LEVEL
 from ..providers.asr_openai import OpenAICompatibleASR
 from ..providers.llm_openai import OpenAICompatibleLLM
 from ..providers.tts_edge import EdgeTTSProvider
 from ..providers.tts_mimo import MiMoTTSProvider
 from ..providers.tts_openai import OpenAICompatibleTTS
+from ..services.avatar import delete_avatar_file
+from ..services.quota import read_quota
 from ..services.stats import admin_dashboard, admin_users, get_token_usage_stats
+from ..services.topic_bank import get_topic_bank_summary
 
 router = APIRouter(tags=["admin"])
 
@@ -111,6 +115,12 @@ async def admin_verify(payload: AdminVerifyPayload, response: Response) -> dict:
     return {"ok": True}
 
 
+@router.post("/api/admin/auth/logout")
+async def admin_logout(response: Response) -> dict:
+    response.delete_cookie("bigface_admin")
+    return {"ok": True}
+
+
 async def _get_admin_overview() -> dict:
     cfg = await load_runtime_config()
     usage = await get_token_usage_stats()
@@ -127,7 +137,7 @@ async def _get_admin_overview() -> dict:
         voices = [dict(r) for r in await vcur.fetchall()]
         ucur = await conn.execute(
             """
-            SELECT u.id, u.username, u.created_at,
+            SELECT u.id, u.username, u.nickname, u.avatar_url, u.created_at,
                    CASE WHEN u.wechat_openid IS NOT NULL THEN 'wechat' ELSE 'password' END AS auth_type,
                    (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS sessions_count
             FROM users u
@@ -135,7 +145,7 @@ async def _get_admin_overview() -> dict:
             """
         )
         users = [dict(r) for r in await ucur.fetchall()]
-        dashboard = await admin_dashboard(conn)
+        dashboard = await admin_dashboard(conn, cfg)
     finally:
         await conn.close()
 
@@ -155,6 +165,11 @@ async def _get_admin_overview() -> dict:
 @router.get("/api/admin/settings", dependencies=[Depends(require_admin)])
 async def get_admin_settings() -> dict:
     return await _get_admin_overview()
+
+
+@router.get("/api/admin/topics", dependencies=[Depends(require_admin)])
+async def get_admin_topics() -> dict:
+    return get_topic_bank_summary()
 
 
 @router.get("/api/admin/logs", dependencies=[Depends(require_admin)])
@@ -500,8 +515,13 @@ async def create_user_account(payload: CreateUserPayload) -> dict:
 
 @router.delete("/api/admin/users/{user_id}", dependencies=[Depends(require_admin)])
 async def delete_user_account(user_id: str) -> dict:
+    old_avatar_url: str | None = None
     conn = await get_db()
     try:
+        cur = await conn.execute("SELECT avatar_url FROM users WHERE id = ?", (user_id,))
+        row = await cur.fetchone()
+        if row:
+            old_avatar_url = row["avatar_url"]
         await conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         await conn.execute("DELETE FROM scenarios WHERE user_id = ? AND is_preset = 0", (user_id,))
         await conn.execute("DELETE FROM drill_mistakes WHERE user_id = ?", (user_id,))
@@ -515,6 +535,7 @@ async def delete_user_account(user_id: str) -> dict:
     finally:
         await conn.close()
 
+    delete_avatar_file(old_avatar_url, owner_user_id=user_id)
     return await _get_admin_overview()
 
 
@@ -537,18 +558,105 @@ async def list_admin_users(q: str = "", auth_type: str = "", status: str = "",
         await conn.close()
 
 
+@router.get("/api/admin/users/{user_id}", dependencies=[Depends(require_admin)])
+async def get_admin_user_detail(user_id: str) -> dict:
+    cfg = await load_runtime_config()
+    conn = await get_db()
+    try:
+        await conn.execute("BEGIN")
+        user_result = await admin_users(conn, cfg.default_daily_turn_limit, user_id=user_id)
+        if not user_result["items"]:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        user_info = user_result["items"][0]
+        quota = await read_quota(conn, user_id, cfg)
+
+        pcur = await conn.execute(
+            "SELECT language, current_level, completed_slots FROM user_progress WHERE user_id = ?",
+            (user_id,),
+        )
+        progress_by_lang = {
+            r["language"]: (int(r["current_level"]), int(r["completed_slots"]))
+            for r in await pcur.fetchall()
+        }
+        slcur = await conn.execute(
+            "SELECT DISTINCT language FROM sessions WHERE user_id = ?",
+            (user_id,),
+        )
+        session_langs = {r["language"] for r in await slcur.fetchall()}
+
+        ordered_codes = list(LANGUAGES.keys()) + sorted(
+            (set(progress_by_lang) | session_langs) - set(LANGUAGES)
+        )
+        progress = []
+        for code in ordered_codes:
+            current_level, completed_slots = progress_by_lang.get(code, (1, 0))
+            if current_level > 1 or completed_slots > 0 or code in session_langs:
+                progress.append(
+                    {
+                        "code": code,
+                        "name": LANGUAGES[code].name if code in LANGUAGES else code,
+                        "current_level": current_level,
+                        "completed_slots": completed_slots,
+                        "slots_per_level": SLOTS_PER_LEVEL,
+                    }
+                )
+
+        scur = await conn.execute(
+            """
+            SELECT s.id, s.scenario_title, s.language, s.level, s.mode, s.status,
+                   (SELECT COUNT(*) FROM turns t WHERE t.session_id = s.id AND t.role = 'user') AS user_turns,
+                   (s.prompt_tokens + s.completion_tokens) AS total_tokens,
+                   s.started_at
+            FROM sessions s
+            WHERE s.user_id = ?
+            ORDER BY s.started_at DESC, s.id DESC
+            LIMIT 20
+            """,
+            (user_id,),
+        )
+        recent_sessions = [
+            {
+                "id": r["id"],
+                "scenario_title": r["scenario_title"],
+                "language": r["language"],
+                "language_name": LANGUAGES[r["language"]].name if r["language"] in LANGUAGES else r["language"],
+                "level": int(r["level"]),
+                "mode": r["mode"],
+                "status": r["status"],
+                "user_turns": int(r["user_turns"]),
+                "total_tokens": int(r["total_tokens"]),
+                "started_at": r["started_at"],
+            }
+            for r in await scur.fetchall()
+        ]
+        return {
+            "user": user_info,
+            "quota": quota,
+            "progress": progress,
+            "recent_sessions": recent_sessions,
+        }
+    finally:
+        await conn.close()
+
+
 @router.patch("/api/admin/users/{user_id}", dependencies=[Depends(require_admin)])
 async def update_user(user_id: str, payload: UpdateUserPayload) -> dict:
     cfg = await load_runtime_config()
     conn = await get_db()
     try:
-        cur = await conn.execute("""
+        cur = await conn.execute("SELECT status FROM users WHERE id = ?", (user_id,))
+        existing = await cur.fetchone()
+        if not existing:
+            raise HTTPException(404, "用户不存在")
+        prev_status = existing["status"]
+
+        await conn.execute("""
             UPDATE users SET status = COALESCE(?, status),
                 daily_turn_limit = CASE WHEN ? THEN NULL ELSE COALESCE(?, daily_turn_limit) END
             WHERE id = ?
         """, (payload.status, payload.reset_daily_limit, payload.daily_turn_limit, user_id))
-        if not cur.rowcount:
-            raise HTTPException(404, "用户不存在")
+        if prev_status == "disabled" and payload.status == "active":
+            await conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
         result = await admin_users(conn, cfg.default_daily_turn_limit, user_id=user_id)
         await conn.commit()
         return {"ok": True, "user": result["items"][0]}

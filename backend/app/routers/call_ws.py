@@ -526,9 +526,11 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
             if msg["type"] == "websocket.disconnect":
                 break
 
-            if ws_user.id != "default" and await resolve_ws_user(websocket) != ws_user:
-                await websocket.close(code=4403)
-                return
+            if ws_user.id != "default":
+                live_user = await resolve_ws_user(websocket)
+                if not live_user or live_user.id != ws_user.id or live_user.status != "active":
+                    await websocket.close(code=4403)
+                    return
             if msg.get("text") is not None:
                 try:
                     data = json.loads(msg["text"])

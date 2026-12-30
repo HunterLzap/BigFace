@@ -38,7 +38,7 @@ async def read_quota(conn: aiosqlite.Connection, user_id: str, cfg: RuntimeConfi
         "ad_reward_turns": cfg.ad_reward_turns,
         "ad_views_today": row["views"],
         "ad_daily_max_views": cfg.ad_daily_max_views,
-        "can_watch_ad": bool(cfg.ad_unit_id) and row["views"] < cfg.ad_daily_max_views,
+        "can_watch_ad": bool(base) and bool(cfg.ad_unit_id) and row["views"] < cfg.ad_daily_max_views,
     }
 
 

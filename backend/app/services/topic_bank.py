@@ -7,9 +7,10 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..config import PROJECT_ROOT
+from ..levels import LANGUAGES, LEVELS
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=128)
 def _load_topics(language: str, level: int, bank_dir: Path) -> list[dict]:
     topics = []
     try:
@@ -140,3 +141,40 @@ def format_topic_for_roleplay(topic: dict) -> tuple[str, str, str, str]:
         opening = (topic.get("opening_line") or "").strip()
     confirmation = f"我们来练「{title}」，现在开始吗？"
     return title, " ".join(instructions), confirmation, opening
+
+
+def get_topic_bank_summary(bank_dir: Path | None = None) -> dict:
+    target_dir = bank_dir or (PROJECT_ROOT / "topic_bank")
+    target_per_cell = 30
+    total = 0
+    cells_ready = 0
+    levels_summary = []
+
+    for lv in LEVELS.values():
+        counts: dict[str, int] = {}
+        level_total = 0
+        for code in LANGUAGES:
+            cnt = len(_load_topics(code, lv.level, target_dir))
+            counts[code] = cnt
+            level_total += cnt
+            if cnt >= target_per_cell:
+                cells_ready += 1
+        total += level_total
+        levels_summary.append(
+            {
+                "level": lv.level,
+                "cefr": lv.cefr,
+                "label": lv.label,
+                "counts": counts,
+                "total": level_total,
+            }
+        )
+
+    return {
+        "total": total,
+        "target_per_cell": target_per_cell,
+        "cells_ready": cells_ready,
+        "cells_total": len(LANGUAGES) * len(LEVELS),
+        "languages": [{"code": c, "name": spec.name} for c, spec in LANGUAGES.items()],
+        "levels": levels_summary,
+    }

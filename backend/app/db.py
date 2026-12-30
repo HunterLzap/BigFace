@@ -220,6 +220,8 @@ async def init_db(db_path: str | None = None) -> None:
         await _safe_add_column(conn, "users", "status TEXT NOT NULL DEFAULT 'active'")
         await _safe_add_column(conn, "users", "daily_turn_limit INTEGER")
         await _safe_add_column(conn, "users", "last_active_at TEXT")
+        await _safe_add_column(conn, "users", "nickname TEXT")
+        await _safe_add_column(conn, "users", "avatar_url TEXT")
         await conn.executescript("""
             CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at DESC, id);
             CREATE INDEX IF NOT EXISTS idx_turns_user_created ON turns(created_at) WHERE role = 'user';

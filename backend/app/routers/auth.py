@@ -13,6 +13,7 @@ from ..auth import (
     is_user_auth_mode,
     is_auth_enabled,
     resolve_user_by_token,
+    serialize_user,
     verify_password,
 )
 from ..db import ensure_user_progress, get_db, load_runtime_config
@@ -50,7 +51,7 @@ async def auth_status(request: Request) -> dict:
             "mode": "user",
             "required": True,
             "authenticated": user is not None,
-            "user": {"id": user.id, "username": user.username} if user else None,
+            "user": serialize_user(user) if user else None,
         }
 
     required = is_auth_enabled()
@@ -79,7 +80,7 @@ async def user_login(payload: LoginPayload, response: Response) -> dict:
     conn = await get_db()
     try:
         cur = await conn.execute(
-            "SELECT id, username, password_hash FROM users WHERE username = ?",
+            "SELECT id, username, password_hash, nickname, avatar_url FROM users WHERE username = ?",
             (uname,),
         )
         row = await cur.fetchone()
@@ -127,10 +128,18 @@ async def wechat_login(payload: WechatLoginPayload, response: Response) -> dict:
     try:
         # Serialize first logins so concurrent requests reuse the same account.
         await conn.execute("BEGIN IMMEDIATE")
-        cur = await conn.execute("SELECT id, username FROM users WHERE wechat_openid = ?", (openid,))
+        cur = await conn.execute(
+            "SELECT id, username, nickname, avatar_url FROM users WHERE wechat_openid = ?",
+            (openid,),
+        )
         row = await cur.fetchone()
         if not row:
-            row = {"id": uuid.uuid4().hex[:12], "username": f"wx_{secrets.token_hex(4)}"}
+            row = {
+                "id": uuid.uuid4().hex[:12],
+                "username": f"wx_{secrets.token_hex(4)}",
+                "nickname": None,
+                "avatar_url": None,
+            }
             await conn.execute(
                 "INSERT INTO users (id, username, password_hash, wechat_openid) VALUES (?, ?, '!wechat', ?)",
                 (row["id"], row["username"], openid),
@@ -157,7 +166,16 @@ async def _create_session(conn, row, response: Response) -> dict:
         samesite="lax",
         max_age=60 * 60 * 24 * 60,
     )
-    return {"ok": True, "token": token, "user": {"id": row["id"], "username": row["username"]}}
+    return {
+        "ok": True,
+        "token": token,
+        "user": {
+            "id": row["id"],
+            "username": row["username"],
+            "nickname": row["nickname"],
+            "avatar_url": row["avatar_url"],
+        },
+    }
 
 
 @router.post("/logout")

@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,18 +52,32 @@ async def health() -> dict:
 # Serve built PWA frontend when present (single-container production mode)
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 if FRONTEND_DIST.exists():
+    FRONTEND_DIST_RESOLVED = FRONTEND_DIST.resolve()
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+    def _safe_dist_file(rel: str) -> Path | None:
+        if not rel:
+            return None
+        try:
+            candidate = (FRONTEND_DIST_RESOLVED / rel).resolve()
+        except OSError:
+            return None
+        if candidate.is_relative_to(FRONTEND_DIST_RESOLVED) and candidate.is_file():
+            return candidate
+        return None
+
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = _safe_dist_file(full_path)
+        if candidate:
             return FileResponse(str(candidate))
         # Handle relative asset/manifest requests when visiting /admin/ with trailing slash
         if full_path.startswith("admin/"):
-            sub_candidate = FRONTEND_DIST / full_path.removeprefix("admin/")
-            if sub_candidate.is_file():
+            sub_candidate = _safe_dist_file(full_path.removeprefix("admin/"))
+            if sub_candidate:
                 return FileResponse(str(sub_candidate))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(str(FRONTEND_DIST_RESOLVED / "index.html"))

@@ -7,10 +7,11 @@
         <text class="lang-lv">L{{selectedLevel}}</text>
         <text class="caret">▾</text>
       </view>
-      <view class="top-actions">
-        <view class="icon-btn" bindtap="goHistory">记录</view>
-        <view class="icon-btn" bindtap="openSettings">设置</view>
+      <view wx:if="{{authenticated}}" class="top-avatar" bindtap="goProfile">
+        <image wx:if="{{avatarSrc}}" class="top-avatar-img" src="{{avatarSrc}}" mode="aspectFill" />
+        <view wx:else class="top-avatar-fallback">{{avatarInitial}}</view>
       </view>
+      <view wx:else class="login-pill" bindtap="openLogin">登录</view>
     </view>
 
     <!-- Single minimal stats line -->
@@ -105,66 +106,6 @@
           </view>
         </view>
       </scroll-view>
-    </view>
-  </view>
-
-  <!-- Learner Experience Settings Drawer -->
-  <view wx:if="{{settingsOpen}}" class="mask" bindtap="closeSettings">
-    <view class="drawer" catchtap="noop">
-      <view class="drawer-head">
-        <text class="drawer-title">体验设置</text>
-        <view class="close-btn" bindtap="closeSettings">✕</view>
-      </view>
-
-      <view class="setting-card">
-        <text class="setting-label">语伴音色</text>
-        <picker mode="selector" disabled="{{!authenticated}}" range="{{voiceLabels}}" value="{{voiceIndex}}" bindchange="onVoiceChange">
-          <view class="picker-box picker-box-sub">
-            <text class="picker-val">{{voiceLabels[voiceIndex] || '默认自动'}}</text>
-            <text class="caret">▾</text>
-          </view>
-        </picker>
-      </view>
-
-      <view class="setting-card">
-        <view class="setting-row">
-          <text class="setting-label">音量</text>
-          <text class="setting-val">{{volumePercent}}%</text>
-        </view>
-        <slider min="0" max="100" value="{{volumePercent}}" activeColor="#58CC02" bindchange="onVolumeChange" />
-      </view>
-
-      <view class="setting-card">
-        <text class="setting-label">语速</text>
-        <view class="speed-row">
-          <view
-            class="speed-btn {{prefs.playbackRate === 0.85 ? 'speed-active' : ''}}"
-            data-rate="0.85"
-            bindtap="onSpeedChange"
-          >偏慢</view>
-          <view
-            class="speed-btn {{prefs.playbackRate === 1 ? 'speed-active' : ''}}"
-            data-rate="1"
-            bindtap="onSpeedChange"
-          >标准</view>
-          <view
-            class="speed-btn {{prefs.playbackRate === 1.15 ? 'speed-active' : ''}}"
-            data-rate="1.15"
-            bindtap="onSpeedChange"
-          >偏快</view>
-        </view>
-      </view>
-
-      <view class="setting-card setting-row">
-        <text class="setting-label">练习时默认显示原句</text>
-        <switch checked="{{prefs.autoSubtitle}}" color="#58CC02" bindchange="onAutoSubChange" />
-      </view>
-
-      <view wx:if="{{authenticated}}" class="setting-card setting-row">
-        <text class="setting-label">{{username}}</text>
-        <view class="logout-btn" bindtap="onLogout">退出登录</view>
-      </view>
-      <view wx:else class="btn-primary start-btn" hover-class="btn-primary-hover" bindtap="openLogin">微信登录</view>
     </view>
   </view>
 

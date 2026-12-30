@@ -1,0 +1,163 @@
+<view class="profile-wrap">
+  <!-- 1. Profile Identity Card -->
+  <view wx:if="{{authenticated}}" class="card identity-card">
+    <button
+      class="avatar-btn"
+      open-type="chooseAvatar"
+      bindchooseavatar="onChooseAvatar"
+    >
+      <image wx:if="{{avatarSrc}}" class="avatar-img" src="{{avatarSrc}}" mode="aspectFill" />
+      <view wx:else class="avatar-fallback">{{avatarInitial}}</view>
+    </button>
+    <view class="identity-info">
+      <text class="display-name">{{displayName}}</text>
+      <view class="edit-name-btn" bindtap="openNicknameDrawer">
+        <text>编辑昵称</text>
+        <text class="chevron">›</text>
+      </view>
+    </view>
+  </view>
+
+  <view wx:else class="card guest-identity-card">
+    <view class="guest-top">
+      <view class="avatar-guest">
+        <view class="avatar-guest-head"></view>
+        <view class="avatar-guest-body"></view>
+      </view>
+      <view class="identity-info">
+        <text class="display-name">登录大面试官</text>
+        <text class="guest-sub">同步学习进度与练习记录</text>
+      </view>
+    </view>
+    <view class="btn-primary login-btn" hover-class="btn-primary-hover" bindtap="onWechatLogin">
+      {{loggingIn ? '登录中…' : '微信一键登录'}}
+    </view>
+  </view>
+
+  <!-- 2. Daily Quota & Learning Progress Card -->
+  <view wx:if="{{authenticated}}" class="card growth-card">
+    <view class="quota-row">
+      <view class="quota-info">
+        <text class="quota-label">今日剩余对话</text>
+        <text wx:if="{{quota && quota.unlimited}}" class="quota-value">不限</text>
+        <text wx:elif="{{quota}}" class="quota-value">{{quota.remaining}} / {{quota.total_limit}} 句</text>
+        <text wx:else class="quota-value">--</text>
+      </view>
+      <view
+        wx:if="{{canWatchAd}}"
+        class="ad-pill"
+        bindtap="onWatchAd"
+      >{{watchingAd ? '请稍候…' : '看视频 +' + quota.ad_reward_turns + ' 句'}}</view>
+    </view>
+
+    <view class="stats-grid">
+      <view class="stat-item">
+        <text class="stat-num">{{stats.streak_days}}</text>
+        <text class="stat-label">连续打卡</text>
+      </view>
+      <view class="stat-item">
+        <text class="stat-num">{{stats.today_sentences}}</text>
+        <text class="stat-label">今日开口</text>
+      </view>
+      <view class="stat-item">
+        <text class="stat-num">{{stats.learned_sentences}}</text>
+        <text class="stat-label">新学表达</text>
+      </view>
+    </view>
+
+    <view wx:if="{{learningLanguages.length}}" class="lang-section">
+      <view class="lang-pills">
+        <view
+          wx:for="{{learningLanguages}}"
+          wx:key="code"
+          class="lang-chip {{item.code === language ? 'lang-chip-active' : ''}}"
+          data-code="{{item.code}}"
+          bindtap="onSelectLanguage"
+        >{{item.native_name}} · L{{item.progress.current_level}}</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 3. Practice Preferences Card -->
+  <view class="card prefs-card">
+    <view class="pref-block">
+      <text class="pref-label">语伴音色</text>
+      <picker
+        mode="selector"
+        disabled="{{!authenticated}}"
+        range="{{voiceLabels}}"
+        value="{{voiceIndex}}"
+        bindchange="onVoiceChange"
+      >
+        <view class="picker-box">
+          <text class="picker-val {{!authenticated ? 'picker-disabled' : ''}}">{{authenticated ? (voiceLabels[voiceIndex] || '默认自动') : '默认自动'}}</text>
+          <text class="caret">▾</text>
+        </view>
+      </picker>
+    </view>
+
+    <view class="pref-block">
+      <view class="pref-row">
+        <text class="pref-label">音量</text>
+        <text class="pref-val">{{volumePercent}}%</text>
+      </view>
+      <slider min="0" max="100" value="{{volumePercent}}" activeColor="#58CC02" bindchange="onVolumeChange" />
+    </view>
+
+    <view class="pref-block">
+      <text class="pref-label">语速</text>
+      <view class="speed-row">
+        <view
+          class="speed-btn {{prefs.playbackRate === 0.85 ? 'speed-active' : ''}}"
+          data-rate="0.85"
+          bindtap="onSpeedChange"
+        >偏慢</view>
+        <view
+          class="speed-btn {{prefs.playbackRate === 1 ? 'speed-active' : ''}}"
+          data-rate="1"
+          bindtap="onSpeedChange"
+        >标准</view>
+        <view
+          class="speed-btn {{prefs.playbackRate === 1.15 ? 'speed-active' : ''}}"
+          data-rate="1.15"
+          bindtap="onSpeedChange"
+        >偏快</view>
+      </view>
+    </view>
+
+    <view class="pref-row pref-switch-row">
+      <text class="pref-label">练习时默认显示原句</text>
+      <switch checked="{{prefs.autoSubtitle}}" color="#58CC02" bindchange="onAutoSubChange" />
+    </view>
+  </view>
+
+  <!-- 4. Account Logout -->
+  <view wx:if="{{authenticated}}" class="logout-wrap">
+    <view class="logout-btn" bindtap="onLogout">退出登录</view>
+  </view>
+
+  <!-- Nickname Edit Drawer -->
+  <view wx:if="{{nicknameDrawerOpen}}" class="mask" bindtap="closeNicknameDrawer">
+    <view class="drawer" catchtap="noop">
+      <view class="drawer-head">
+        <text class="drawer-title">修改昵称</text>
+        <view class="close-btn" bindtap="closeNicknameDrawer">✕</view>
+      </view>
+      <form bindsubmit="onSaveNickname">
+        <input
+          name="nickname"
+          class="nickname-input"
+          type="nickname"
+          value="{{nicknameDraft}}"
+          placeholder="请输入昵称"
+          maxlength="20"
+          bindinput="onNicknameInput"
+          bindblur="onNicknameBlur"
+        />
+        <button class="btn-primary start-btn submit-btn" hover-class="btn-primary-hover" form-type="submit">
+          {{savingNickname ? '保存中…' : '保存'}}
+        </button>
+      </form>
+    </view>
+  </view>
+</view>

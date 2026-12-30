@@ -16,6 +16,17 @@ class AuthUser:
     id: str
     username: str
     status: str = "active"
+    nickname: str | None = None
+    avatar_url: str | None = None
+
+
+def serialize_user(user: AuthUser) -> dict[str, str | None]:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "nickname": user.nickname,
+        "avatar_url": user.avatar_url,
+    }
 
 
 def hash_password(password: str) -> str:
@@ -65,7 +76,7 @@ async def resolve_user_by_token(token: str | None, db_path: str | None = None) -
     try:
         cur = await conn.execute(
             """
-            SELECT u.id, u.username, u.status
+            SELECT u.id, u.username, u.status, u.nickname, u.avatar_url
             FROM user_sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ?
@@ -75,7 +86,13 @@ async def resolve_user_by_token(token: str | None, db_path: str | None = None) -
         row = await cur.fetchone()
         if not row:
             return None
-        return AuthUser(id=row["id"], username=row["username"], status=row["status"])
+        return AuthUser(
+            id=row["id"],
+            username=row["username"],
+            status=row["status"],
+            nickname=row["nickname"],
+            avatar_url=row["avatar_url"],
+        )
     finally:
         await conn.close()
 
